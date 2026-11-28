@@ -1,8 +1,8 @@
 //@name persona_forge
 //@api 3.0
-//@version 1.0.0
+//@version 1.0.1
 //@update-url https://raw.githubusercontent.com/canister2668/Risu-persona-forge/main/persona-forge.plugin.js
-//@display-name 페르소나 공방 v1.0.0
+//@display-name 페르소나 공방 v1.0.1
 //@description 성별·시대·나이·종족 같은 토글과 보조 모델로 페르소나를 즉석에서 짜고, 보관함·파일 백업·페르소나 목록·채팅 연결·봇 기본 페르소나·이미지를 한곳에서 관리합니다.
 
 /*
@@ -24,7 +24,7 @@
  *  - API only, no core patches.
  */
 
-const RELEASE_VERSION = '1.0.0';
+const RELEASE_VERSION = '1.0.1';
 const UPDATE_BASE = 'https://raw.githubusercontent.com/canister2668/Risu-persona-forge/';
 const UPDATE_MANIFEST = UPDATE_BASE + 'main/update/latest.json';
 const newerVersion = (a, b) => { const aa = a.split('.').map(Number), bb = b.split('.').map(Number); for (let i=0;i<3;i++) { if (aa[i] !== bb[i]) return aa[i] > bb[i]; } return false; };
@@ -604,8 +604,22 @@ async function uploadIcon(file) {
 // ---------------------------------------------------------------- aux generation
 function modelText(r) {
   if (typeof r === 'string') return r;
+  if (r?.type === 'fail') throw new Error('보조 모델 요청이 실패했습니다: ' + String(r.result ?? '').slice(0, 300));
+  if (r?.type === 'multiline' && Array.isArray(r.result)) return r.result.map((x) => (Array.isArray(x) ? x[1] : x?.content ?? x)).join('\n');
   for (const k of ['result', 'content', 'text']) if (typeof r?.[k] === 'string') return r[k];
   return '';
+}
+// Reasoning models: Risu prepends <Thoughts>…</Thoughts>; some providers send <think>/<thinking>/<reasoning>.
+// Closed blocks are removed; an unclosed opening tag drops everything after it.
+const THINK_TAG = 'thoughts?|think(?:ing)?|reasoning|analysis';
+function stripThoughts(text) {
+  let t = String(text || '').replace(new RegExp(`<(${THINK_TAG})\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>`, 'gi'), '');
+  const open = t.search(new RegExp(`<(?:${THINK_TAG})\\b[^>]*>`, 'i'));
+  if (open >= 0) t = t.slice(0, open);
+  // A stray closing tag means the opening one was cut off: keep only what follows it.
+  const close = [...t.matchAll(new RegExp(`<\\/(?:${THINK_TAG})\\s*>`, 'gi'))].pop();
+  if (close) t = t.slice(close.index + close[0].length);
+  return t;
 }
 const GEN_LEN = {
   short: 'Length: short. look and personality 2-3 bullets each, past 2-3 sentences, skills 2-3 bullets.',
@@ -633,15 +647,12 @@ function canonNote(p) {
     'The rule about not copying world characters does not apply to this persona. Only state canon details you are confident about; where you are unsure, keep it general instead of inventing specifics. Ignore the setting genre if it does not fit the work.',
   ].join(' ');
 }
-// Reads the first JSON object out of a model reply, tolerating fences, trailing commas and raw newlines in strings.
-function parseJsonLoose(text) {
-  const t = String(text || '').replace(/```(?:json)?/gi, '');
-  const a = t.indexOf('{'), b = t.lastIndexOf('}');
-  if (a < 0 || b <= a) return null;
-  const tries = [t.slice(a, b + 1)];
-  tries.push(tries[0].replace(/,\s*([}\]])/g, '$1'));
+// Reads a JSON object out of a model reply, tolerating thought blocks, fences, prose around it,
+// trailing commas and raw newlines in strings. Tries every balanced {...} and prefers the last readable one.
+function repairJson(x) {
+  x = x.replace(/,\s*([}\]])/g, '$1');
   let out = '', inStr = false, slash = false;
-  for (const ch of tries[1]) {
+  for (const ch of x) {
     if (inStr) {
       if (slash) slash = false;
       else if (ch === '\\') slash = true;
@@ -652,9 +663,37 @@ function parseJsonLoose(text) {
     } else if (ch === '"') inStr = true;
     out += ch;
   }
-  tries.push(out);
-  for (const x of tries) { try { const j = JSON.parse(x); if (j && typeof j === 'object' && !Array.isArray(j)) return j; } catch (e) {} }
+  return out;
+}
+function tryObj(x) {
+  for (const y of [x, repairJson(x)]) { try { const j = JSON.parse(y); if (j && typeof j === 'object' && !Array.isArray(j)) return j; } catch (e) {} }
   return null;
+}
+// End index (inclusive) of the balanced object starting at i, or -1. Raw newlines inside strings are allowed.
+function objEnd(t, i) {
+  let depth = 0, inStr = false, slash = false;
+  for (let k = i; k < t.length; k++) {
+    const ch = t[k];
+    if (inStr) { if (slash) slash = false; else if (ch === '\\') slash = true; else if (ch === '"') inStr = false; continue; }
+    if (ch === '"') inStr = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) return k;
+  }
+  return -1;
+}
+function parseJsonLoose(text) {
+  const t = stripThoughts(text).replace(/```(?:json|JSON)?/g, '');
+  const found = [];
+  for (let i = t.indexOf('{'); i >= 0 && found.length < 40; i = t.indexOf('{', i + 1)) {
+    const e = objEnd(t, i);
+    if (e < 0) continue;
+    const j = tryObj(t.slice(i, e + 1));
+    if (j) { found.push({ j, len: e - i }); i = e; }
+  }
+  if (found.length) return found.reduce((a, b) => (b.len >= a.len * 0.5 ? b : a)).j;
+  // Fallback: first { to last } (e.g. unbalanced quotes the scanner could not follow).
+  const a = t.indexOf('{'), b = t.lastIndexOf('}');
+  return a >= 0 && b > a ? tryObj(t.slice(a, b + 1)) : null;
 }
 async function auxCall(messages) {
   let timer;
@@ -672,10 +711,11 @@ async function auxJson(system, user) {
   const first = await auxCall(base);
   const j = parseJsonLoose(first);
   if (j) return j;
-  const second = await auxCall([...base, { role: 'assistant', content: String(first).slice(0, 6000) }, { role: 'user', content: 'That reply was not valid JSON. Send the same content again as exactly one valid JSON object with the requested keys, nothing else.' }]);
+  const second = await auxCall([...base, { role: 'assistant', content: (stripThoughts(first).trim() || '(no answer)').slice(0, 6000) }, { role: 'user', content: 'That reply was not valid JSON. Send the same content again as exactly one valid JSON object with the requested keys, nothing else.' }]);
   const k = parseJsonLoose(second);
   if (k) return k;
-  throw new Error('보조 모델 응답에서 JSON을 읽지 못했습니다(한 번 더 요청해도 실패): ' + String(second || first).slice(0, 200));
+  const shown = stripThoughts(second).trim() || stripThoughts(first).trim();
+  throw new Error('보조 모델 응답에서 JSON을 읽지 못했습니다(한 번 더 요청해도 실패): ' + (shown ? shown.slice(0, 200) : '답이 생각 글뿐이거나 비어 있습니다. 보조 모델의 최대 출력 길이를 늘려 보세요.'));
 }
 const asText = (v) => (Array.isArray(v) ? v.join('\n') : String(v).trim());
 const SECTION_EN = { look: 'Appearance', personality: 'Personality', past: 'Background', skills: 'Abilities and Skills' };
