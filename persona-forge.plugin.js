@@ -1,8 +1,8 @@
 //@name persona_forge
 //@api 3.0
-//@version 1.0.4
+//@version 1.0.5
 //@update-url https://raw.githubusercontent.com/canister2668/Risu-persona-forge/main/persona-forge.plugin.js
-//@display-name 페르소나 공방 v1.0.4
+//@display-name 페르소나 공방 v1.0.5
 //@description 성별·시대·나이·종족 같은 토글과 보조 모델로 페르소나를 즉석에서 짜고, 보관함·파일 백업·페르소나 목록·채팅 연결·봇 기본 페르소나·이미지를 한곳에서 관리합니다.
 
 /*
@@ -24,7 +24,7 @@
  *  - API only, no core patches.
  */
 
-const RELEASE_VERSION = '1.0.4';
+const RELEASE_VERSION = '1.0.5';
 const UPDATE_BASE = 'https://raw.githubusercontent.com/canister2668/Risu-persona-forge/';
 const UPDATE_MANIFEST = UPDATE_BASE + 'main/update/latest.json';
 const newerVersion = (a, b) => { const aa = a.split('.').map(Number), bb = b.split('.').map(Number); for (let i=0;i<3;i++) { if (aa[i] !== bb[i]) return aa[i] > bb[i]; } return false; };
@@ -1281,8 +1281,8 @@ async function qmInject() {
 // Edit-tab controls update the draft in place (no re-render), so focus and scroll survive.
 const CSS = `
 /* Keep the iframe canvas in the host scheme. Only workshop content gets the chosen palette. */
-body{--bg:#202931;--surface:#29343d;--input:#202931;--line:#516068;--line2:#45525b;--text:#eff3ef;--sub:#bac6c7;--accent:#a7d6bd;--accent-bg:#31473d;--on-accent:#15251b;--ok:#a7d6bd;--danger:#f4acae;--danger-bg:#553238;--control-scheme:dark}
-body[data-palette=light]{--bg:#faf8f2;--surface:#fffdf8;--input:#faf8f2;--line:#c4c9bd;--line2:#d5d6c9;--text:#292e27;--sub:#5d675e;--accent:#385c46;--accent-bg:#e5ecdf;--on-accent:#fffdf8;--ok:#315f43;--danger:#943238;--danger-bg:#f6e4e3;--control-scheme:light}
+body{--bg:#17181c;--surface:#1f2026;--input:#141519;--line:#3a3c45;--line2:#2b2d34;--text:#ececf1;--sub:#a3a5b1;--accent:#a3acff;--accent-bg:#2a2f52;--on-accent:#10132a;--ok:#8fd0a8;--danger:#f0868d;--danger-bg:#4b2429;--control-scheme:dark}
+body[data-palette=light]{--bg:#f5f5f7;--surface:#ffffff;--input:#f5f5f7;--line:#d4d5dc;--line2:#e4e5ea;--text:#1d1e24;--sub:#62646f;--accent:#4f5bd5;--accent-bg:#eaecfc;--on-accent:#ffffff;--ok:#2f7a4f;--danger:#b3363e;--danger-bg:#f8e3e4;--control-scheme:light}
 body{color-scheme:var(--control-scheme)}
 
 *{box-sizing:border-box}[hidden]{display:none!important}html,body{height:100%}
@@ -1432,7 +1432,7 @@ textarea{line-height:1.8;min-height:100px}textarea.tall{min-height:180px}
 .badge{font-size:11px;padding:3px 9px;background:var(--input)}
 .badge.acc{color:var(--accent);border-color:var(--line)}.badge.ok{border-color:var(--line)}
 .badge.warn{border-color:var(--line)}.badges{align-items:center}
-.idc{background:var(--accent-bg);border-color:var(--line);padding:22px}
+.idc{background:var(--surface);border-color:var(--line);padding:22px}
 .idc .who{gap:20px;align-items:center}.idc .ava{width:78px;height:88px;border-radius:12px;color:var(--accent);background-color:var(--accent-bg);border-color:var(--line)}
 .idc .ava>.ico{width:34px;height:34px}.ava .edit{font-size:10px;background:#111a}
 .identity-fields{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:12px}
@@ -1465,7 +1465,7 @@ textarea{line-height:1.8;min-height:100px}textarea.tall{min-height:180px}
 .sheet-card .sheet-heading{padding:18px 20px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;color:var(--sub);font-size:12px}
 .live-label{display:inline-flex;align-items:center;gap:6px;font-size:10px;color:var(--sub)}
 .live-label::before{content:'';width:5px;height:5px;border-radius:50%;background:var(--ok)}
-.sheet-card pre{padding:22px 20px;background:var(--accent-bg);color:var(--text);font:13px/1.85 system-ui,-apple-system,'Noto Sans KR',sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;max-height:52dvh;overflow:auto}
+.sheet-card pre{padding:22px 20px;background:var(--input);color:var(--text);font:13px/1.85 system-ui,-apple-system,'Noto Sans KR',sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;max-height:52dvh;overflow:auto}
 .sheet-foot{display:flex;justify-content:space-between;gap:8px;padding:12px 20px;border-top:1px solid var(--line);color:var(--sub);font-size:10px;background:var(--input)}
 .cols.preview-only{grid-template-columns:minmax(0,1fr)}
 #preview{font-size:13px;line-height:1.9;padding:18px;border-radius:10px;background:var(--input);border:1px solid var(--line2)}
