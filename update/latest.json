@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "name": "persona_forge",
-  "version": "1.0.2",
-  "url": "https://raw.githubusercontent.com/canister2668/Risu-persona-forge/v1.0.2/persona-forge.plugin.js",
-  "bytes": 239519,
-  "sha256": "9016892d6ef4ccde56124a6c6a464d5ab59216a9989af52496632c8bab6828b0"
+  "version": "1.0.3",
+  "url": "https://raw.githubusercontent.com/canister2668/Risu-persona-forge/v1.0.3/persona-forge.plugin.js",
+  "bytes": 266672,
+  "sha256": "4ea57ab6bfdb109d123456ec8dc63eaef967fb6945675f83bbad376694f022fc"
 }

@@ -1,8 +1,8 @@
 //@name persona_forge
 //@api 3.0
-//@version 1.0.2
+//@version 1.0.3
 //@update-url https://raw.githubusercontent.com/canister2668/Risu-persona-forge/main/persona-forge.plugin.js
-//@display-name 페르소나 공방 v1.0.2
+//@display-name 페르소나 공방 v1.0.3
 //@description 성별·시대·나이·종족 같은 토글과 보조 모델로 페르소나를 즉석에서 짜고, 보관함·파일 백업·페르소나 목록·채팅 연결·봇 기본 페르소나·이미지를 한곳에서 관리합니다.
 
 /*
@@ -24,7 +24,7 @@
  *  - API only, no core patches.
  */
 
-const RELEASE_VERSION = '1.0.2';
+const RELEASE_VERSION = '1.0.3';
 const UPDATE_BASE = 'https://raw.githubusercontent.com/canister2668/Risu-persona-forge/';
 const UPDATE_MANIFEST = UPDATE_BASE + 'main/update/latest.json';
 const newerVersion = (a, b) => { const aa = a.split('.').map(Number), bb = b.split('.').map(Number); for (let i=0;i<3;i++) { if (aa[i] !== bb[i]) return aa[i] > bb[i]; } return false; };
@@ -179,7 +179,7 @@ const BLANK = {
   gender: 'none', ageMode: 'input', age: '', era: 'world', origin: 'native', race: 'human', raceText: '', job: '', build: 'omit',
   naiTags: '', relation: '', basic: '', look: '', personality: '', past: '', skills: '', extra: '', lang: '',
   tplSet: '', picks: {}, modes: {}, noAbility: false, slots: [],
-  modules: [], nameOnly: false, // linked modules [{id,name}] switched on per chat while this version is applied; nameOnly = the sheet is just the name (a linked module holds the profile)
+  modules: [], nameOnly: false, // linked modules [{id,name}] enabled while this version is active; nameOnly = the sheet is just the name (a linked module holds the profile)
 };
 
 let settings = null; // { inject: { [chatKey]: { text, name, label } }, links: { [personaId]: profileId }, useWorld: true, quickMenu: true }
@@ -215,7 +215,7 @@ async function getKey(key) {
   return v;
 }
 async function loadSettings() {
-  const DEF = { inject: {}, links: {}, useWorld: true, quickMenu: true, lang: 'en', autoMirror: false, genLen: 'medium', tplSet: 'modern', tpl: {}, winSize: 'window' };
+  const DEF = { inject: {}, links: {}, personaMods: {}, theme: 'auto', useWorld: true, quickMenu: true, lang: 'en', autoMirror: false, genLen: 'medium', tplSet: 'modern', tpl: {}, winSize: 'window' };
   const stored = (await getKey(STORE_KEY)) || {}, inject = await getKey(INJECT_KEY);
   settings = { ...DEF, ...stored, inject: { ...(stored.inject || {}), ...(inject || {}) } };
   if (stored.inject) await saveSettings(); // 0.3.8: move injected sheets out of the settings value
@@ -518,8 +518,11 @@ async function saveProfile(p) {
   const i0 = profileCache.findIndex((x) => x.id === p.id), same = (a, b) => JSON.stringify({ ...a, updated: 0 }) === JSON.stringify({ ...b, updated: 0 });
   if (i0 >= 0 && same(profileCache[i0], p)) { p.updated = profileCache[i0].updated; return 0; } // unchanged: no write
   p.updated = Date.now();
+  const changedModules = JSON.stringify(profileCache[i0]?.modules || []) !== JSON.stringify(p.modules || []);
   await storeProfile(p);
-  return refreshInjects(p);
+  const refreshed = await refreshInjects(p);
+  if (changedModules && hasModulePreferences()) await syncCurrentModules();
+  return refreshed;
 }
 // writes one version as given (no image download, keeps p.updated if set)
 async function storeProfile(p) {
@@ -536,7 +539,7 @@ async function refreshInjects(p) {
   let n = 0;
   for (const v of Object.values(settings.inject || {})) {
     if (v.pid !== p.id) continue;
-    v.text = composePersona(p); v.name = personaName(p); v.label = p.label || ''; n++;
+    v.text = composePersona(p); v.name = personaName(p); v.label = p.label || ''; v.modules = normalizeMods(p.modules || []); n++;
   }
   if (n) await saveSettings();
   return n;
@@ -552,8 +555,68 @@ async function deleteProfile(id) {
 // ---------------------------------------------------------------- personas + chat binding
 async function readPersonas() {
   const db = await getDb(['personas', 'selectedPersona']);
-  ui.personas = db.personas || []; ui.selectedPersona = db.selectedPersona ?? -1; ui.personasOk = true;
+  if (!Array.isArray(db.personas)) throw new Error('리스 페르소나 목록을 읽지 못했습니다.');
+  ui.personas = db.personas; ui.selectedPersona = db.selectedPersona ?? -1; ui.personasOk = true;
   return db;
+}
+function publishedProfileId(id) {
+  return Object.hasOwn(settings.published || {}, id) ? settings.published[id] : settings.links?.[id];
+}
+function publishedModules(persona, profile) {
+  if (!profile || !persona) return [];
+  // Old links include ordinary imports. A matching published sheet lets older copies
+  // inherit their version's modules. New imports and publications record provenance.
+  if (settings.published?.[persona.id] === profile.id ||
+      (profile.personaId === persona.id && composePersona({ ...BLANK, ...profile }) === persona.personaPrompt))
+    return profile.modules || [];
+  return [];
+}
+function originalMods(id) {
+  if (Array.isArray(settings.personaMods?.[id])) return settings.personaMods[id];
+  const pid = publishedProfileId(id);
+  if (!pid) return [];
+  return publishedModules(ui.personas.find(p => p.id === id),
+    profileCache ? profileCache.find(p => p.id === pid) : moduleProfiles.get(pid));
+}
+function normalizeMods(mods) {
+  const unique = new Map();
+  for (const m of mods) {
+    if (m && typeof m.id === 'string' && m.id) unique.set(m.id, { id: m.id, name: clean(m.name) || m.id });
+  }
+  return [...unique.values()];
+}
+async function ensureOriginalId(index, shown = ui.personas[index]) {
+  if (shown?.id) return shown.id;
+  return dbWrite(async () => {
+    const { personas, selectedPersona } = await getDb(['personas', 'selectedPersona']);
+    if (!shown || JSON.stringify(personas[index]) !== JSON.stringify(shown))
+      throw new Error('페르소나 목록이 바뀌었습니다. 원본 목록에서 다시 골라 주세요.');
+    if (index === selectedPersona)
+      throw new Error('리스에서 이 페르소나를 채팅에 한 번 연결하면 사용할 수 있습니다.');
+    const id = uid();
+    personas[index] = { ...personas[index], id };
+    await Risuai.setDatabase({ personas });
+    ui.personas = personas; ui.selectedPersona = selectedPersona;
+    return id;
+  });
+}
+async function requireOriginal(personaId) {
+  const { personas } = await readPersonas();
+  const p = personaId && personas.find((item) => item.id === personaId);
+  if (!p) throw new Error('원본 페르소나가 없습니다. 목록을 다시 열어 주세요.');
+  return p;
+}
+async function saveOriginalMods(personaId, mods) {
+  await requireOriginal(personaId);
+  const list = normalizeMods(mods);
+  settings.personaMods = { ...settings.personaMods, [personaId]: list };
+  await saveSettings();
+  await syncCurrentModules();
+}
+async function bindOriginal(personaId) {
+  const p = await requireOriginal(personaId);
+  await bindChat(personaId, originalMods(personaId), 'original');
+  return p;
 }
 async function currentChat() {
   const ci = await Risuai.getCurrentCharacterIndex(), chi = await Risuai.getCurrentChatIndex();
@@ -567,58 +630,219 @@ async function currentChatKey() {
 }
 async function savePersona(p, { overwrite }) {
   await ensurePortrait(p);
-  const db = await readPersonas();
-  const personas = db.personas || [];
-  let i = overwrite && p.personaId ? personas.findIndex((x) => x.id === p.personaId) : -1;
-  if (i >= 0 && i === db.selectedPersona)
-    throw new Error('지금 전역으로 선택된 페르소나는 Risu가 페르소나를 바꿀 때 예전 내용으로 되돌립니다. "새로 저장"을 쓰거나, Risu에서 다른 페르소나를 먼저 고른 뒤 덮어쓰세요.');
-  const entry = i >= 0 ? personas[i] : { id: uid(), note: '', largePortrait: false };
-  entry.id = entry.id || uid();
-  entry.name = personaName(p); entry.personaPrompt = composePersona(p);
-  if (p.icon) entry.icon = p.icon; else entry.icon = entry.icon || '';
-  if (i < 0) personas.push(entry); else personas[i] = entry;
-  await dbWrite(() => Risuai.setDatabase({ personas }));
+  const entry = await dbWrite(async () => {
+    const db = await readPersonas();
+    const personas = db.personas || [];
+    let i = overwrite && p.personaId ? personas.findIndex((x) => x.id === p.personaId) : -1;
+    if (i >= 0 && i === db.selectedPersona)
+      throw new Error('지금 전역으로 선택된 페르소나는 Risu가 페르소나를 바꿀 때 예전 내용으로 되돌립니다. "새로 저장"을 쓰거나, Risu에서 다른 페르소나를 먼저 고른 뒤 덮어쓰세요.');
+    const entry = i >= 0 ? personas[i] : { id: uid(), note: '', largePortrait: false };
+    entry.id = entry.id || uid();
+    entry.name = personaName(p); entry.personaPrompt = composePersona(p);
+    if (p.icon) entry.icon = p.icon; else entry.icon = entry.icon || '';
+    if (i < 0) personas.push(entry); else personas[i] = entry;
+    await Risuai.setDatabase({ personas });
+    return entry;
+  });
   p.personaId = entry.id;
   if (p.id) { settings.links[entry.id] = p.id; await saveSettings(); }
   return entry;
 }
-// Linked modules: Risu reads chat.modules as modules switched on for that chat only (stock + forks).
-// settings.chatMods[chatKey] remembers which ids the forge itself added, so switching or unbinding removes only those
-// and never a module the user switched on by hand.
-function setChatModules(cur, mods) {
-  const key = cur.chat.id || `${cur.ci}:${cur.chi}:${cur.chat.name || ''}`;
-  settings.chatMods = settings.chatMods || {};
-  const prev = settings.chatMods[key] || [];
-  const ids = [...new Set((mods || []).map((m) => m && m.id).filter(Boolean))];
-  const before = cur.chat.modules || [];
-  const list = before.filter((id) => !prev.includes(id) || ids.includes(id));
-  const ours = [];
-  for (const id of ids) {
-    if (!list.includes(id)) { list.push(id); ours.push(id); }
-    else if (prev.includes(id)) ours.push(id); // still ours from an earlier apply
+// Global module ownership is separate from the desired links. A module already enabled
+// by the user never becomes ours simply because a persona also asks for it.
+const chatKey = (cur) => cur.chat.id || `${cur.ci}:${cur.chi}:${cur.chat.name || ''}`;
+const moduleDbKeys = ['personas', 'selectedPersona', 'enabledModules'];
+function planEnabledModules(enabled, previous, mods) {
+  const want = new Set(mods.map(m => m.id)), owned = new Set(previous);
+  const list = enabled.filter(id => !owned.has(id) || want.has(id));
+  const present = new Set(list), ours = [];
+  for (const id of want) {
+    if (!present.has(id)) { list.push(id); ours.push(id); }
+    else if (owned.has(id)) ours.push(id);
   }
-  cur.chat.modules = list;
-  if (ours.length) settings.chatMods[key] = ours; else delete settings.chatMods[key];
-  return list.length !== before.length || list.some((id, i) => id !== before[i]);
+  return { list, ours, changed: list.length !== enabled.length || list.some((id, i) => id !== enabled[i]) };
 }
-async function bindChat(personaId, mods = []) {
-  const cur = await currentChat();
-  if (!cur) throw new Error('열린 채팅이 없습니다.');
-  cur.chat.bindedPersona = personaId || '';
-  setChatModules(cur, mods);
-  await dbWrite(() => Risuai.setChatToIndex(cur.ci, cur.chi, cur.chat));
-  await saveSettings();
+function hasModulePreferences() {
+  return settings.globalMods?.length || unconfirmedOwned.length || ownershipSaveNeeded || [settings.personaMods, settings.links, settings.published,
+    settings.chatModSource, settings.chatMods, settings.inject].some(map => map && Object.keys(map).length);
 }
-async function applyChatModules(mods) {
-  const cur = await currentChat();
-  if (!cur) return;
-  if (setChatModules(cur, mods)) await dbWrite(() => Risuai.setChatToIndex(cur.ci, cur.chi, cur.chat));
-  await saveSettings();
+// Before the vault has been opened, fetch only the linked version, once per ID.
+const moduleProfiles = new Map();
+async function moduleProfile(id) {
+  if (!id) return null;
+  if (profileCache) return profileCache.find(p => p.id === id);
+  if (!moduleProfiles.has(id)) moduleProfiles.set(id, (await Risuai.pluginStorage.getItem(PROFILE_ONE + id)) || null);
+  return moduleProfiles.get(id);
 }
-// Module list for the picker: names and ids only. getDatabase(['modules']) copies every module whole, so it is read
-// once per picker opening (and cached for the session), never on save or apply.
-async function moduleList(force) {
-  if (ui.modList && !force) return ui.modList;
+async function effectiveModules(cur, db) {
+  if (!Array.isArray(db.personas)) throw new Error('리스 페르소나 목록을 읽지 못했습니다.');
+  const key = chatKey(cur), source = settings.chatModSource?.[key];
+  const bound = db.personas.find(p => p.id && p.id === cur.chat.bindedPersona);
+  const effective = bound || db.personas[db.selectedPersona], id = effective?.id;
+  const inj = settings.inject?.[key];
+  const oldMods = () => source?.names || (settings.chatMods?.[key] || []).map(id => ({ id, name: id }));
+  let mods;
+  if (inj) {
+    mods = inj.modules ?? (await moduleProfile(inj.pid))?.modules ?? oldMods();
+  } else if (bound && (source?.vaultId === id || (!source && settings.links?.[id] && settings.chatMods?.[key]?.length))) {
+    mods = (await moduleProfile(source?.profileId || settings.links?.[id]))?.modules ?? oldMods();
+  } else if (id && Array.isArray(settings.personaMods?.[id])) {
+    mods = settings.personaMods[id];
+  } else if (id) {
+    mods = publishedModules(effective, await moduleProfile(publishedProfileId(id)));
+  }
+  return { bound, mods: normalizeMods(mods || []) };
+}
+let ownershipSaveNeeded = false, unconfirmedOwned = [];
+async function applyEnabledModules(enabled, mods) {
+  const remembered = settings.globalMods || [];
+  if (!Array.isArray(enabled)) {
+    if (!mods.length && !remembered.length && !unconfirmedOwned.length) return;
+    throw new Error('활성 모듈 목록을 읽지 못했습니다.');
+  }
+  // A successful setter and a failed verification can be separated by a bridge error.
+  // On retry, keep ownership of observed additions and retain previously owned IDs still present.
+  const previous = unconfirmedOwned.length ? unconfirmedOwned.filter(id => enabled.includes(id)) : remembered;
+  const plan = planEnabledModules(enabled, previous, mods);
+  let ours = plan.ours, mismatch = false;
+  if (plan.changed) {
+    if (await Risuai.setDatabase({ enabledModules: plan.list }) === false) throw new Error('활성 모듈을 저장하지 못했습니다.');
+    unconfirmedOwned = [...new Set([...previous, ...ours])];
+    // Both APIs return void on success. Concurrent changes to unrelated manual IDs
+    // do not affect our ownership. Verify additions/removals only after a write.
+    const saved = (await getDb(['enabledModules'])).enabledModules;
+    if (!Array.isArray(saved)) throw new Error('활성 모듈을 확인하지 못했습니다.');
+    ours = unconfirmedOwned.filter(id => saved.includes(id));
+    mismatch = ours.length !== plan.ours.length || plan.ours.some(id => !ours.includes(id));
+  }
+  unconfirmedOwned = [];
+  if (remembered.length !== ours.length || remembered.some((id,i) => id !== ours[i])) {
+    settings.globalMods = ours;
+    ownershipSaveNeeded = true;
+  }
+  if (ownershipSaveNeeded) { await saveSettings(); ownershipSaveNeeded = false; }
+  if (mismatch) throw new Error('활성 모듈이 바뀌었습니다. 다음 입력에서 다시 확인합니다.');
+}
+// These helpers run on the one DB write queue. No automatic handler calls the chat setter.
+async function reconcileModules(cur) {
+  if (unloading) return; // A request can finish its chat read after unload cleanup.
+  const db = await getDb(moduleDbKeys);
+  await applyEnabledModules(db.enabledModules, (await effectiveModules(cur, db)).mods);
+}
+function syncCurrentModules(cur) {
+  return dbWrite(async () => {
+    const target = cur || await currentChat();
+    if (target) await reconcileModules(target);
+  });
+}
+let unloading = false;
+async function editInput() {
+  if (unloading) return;
+  try {
+    if (hasModulePreferences()) await syncCurrentModules();
+  } catch (e) { console.warn('[persona_forge] 입력 모듈 동기화 실패', e); }
+  // undefined leaves the user's text intact, including changes from earlier handlers.
+}
+async function releaseEnabledModules() {
+  return dbWrite(async () => {
+    if (settings.globalMods?.length || unconfirmedOwned.length || ownershipSaveNeeded)
+      await applyEnabledModules((await getDb(['enabledModules'])).enabledModules, []);
+  });
+}
+async function unloadModuleHooks() {
+  unloading = true;
+  await Promise.allSettled([
+    releaseEnabledModules(),
+    Promise.resolve().then(() => Risuai.removeRisuScriptHandler?.('input', editInput)),
+    Promise.resolve().then(() => Risuai.removeRisuReplacer?.('beforeRequest', beforeRequest)),
+  ]);
+}
+function incompleteChat(chat) {
+  return chat.detailsLoaded === false || chat.messagesLoaded === false || chat.messagesFullyLoaded === false || chat.messageOffset > 0;
+}
+async function hostActivity() {
+  const doc = qm.root || await Risuai.getRootDocument?.().catch(() => null);
+  if (!doc) return 'unknown';
+  if (await doc.querySelector('button[aria-labelledby="cancel"]')) return 'busy';
+  return await doc.querySelector('.button-icon-send') ? 'idle' : 'unknown';
+}
+// Legacy chat.modules entries can only be removed after an explicit open/bind.
+function legacyModules(cur) {
+  const ids = settings.chatMods?.[chatKey(cur)] || [];
+  return (cur.chat.modules || []).filter(id => !ids.includes(id));
+}
+function retireLegacyOwnership(cur) {
+  const key = chatKey(cur), owned = settings.chatMods?.[key];
+  if (!owned) return;
+  const source = settings.chatModSource?.[key], inj = settings.inject?.[key];
+  if (inj && !inj.pid && !Array.isArray(inj.modules))
+    inj.modules = source?.names || owned.map(id => ({ id, name: id }));
+  if (!inj && !source && cur.chat.bindedPersona && settings.links?.[cur.chat.bindedPersona]) {
+    settings.chatModSource ||= {};
+    settings.chatModSource[key] = { vaultId: cur.chat.bindedPersona, profileId: settings.links[cur.chat.bindedPersona] };
+  }
+  delete settings.chatMods[key];
+}
+async function syncOnOpen() {
+  if (!hasModulePreferences()) return;
+  await dbWrite(async () => {
+    const activity = await hostActivity();
+    if (activity === 'busy') return;
+    const cur = await currentChat();
+    if (!cur || cur.chat.isStreaming) return;
+    if (activity === 'idle' && settings.chatMods?.[chatKey(cur)] && !incompleteChat(cur.chat)) {
+      const modules = legacyModules(cur);
+      if (modules.length !== (cur.chat.modules || []).length) {
+        cur.chat.modules = modules;
+        await Risuai.setChatToIndex(cur.ci, cur.chi, cur.chat);
+      }
+      retireLegacyOwnership(cur);
+      await saveSettings();
+    }
+    await reconcileModules(cur);
+  });
+}
+async function bindChat(personaId, mods = [], source = 'vault', profileId, dropInject = false, expectedKey) {
+  const initial = await currentChat();
+  if (!initial) throw new Error('열린 채팅이 없습니다.');
+  const key = expectedKey || chatKey(initial);
+  return dbWrite(async () => {
+    if (await hostActivity() === 'busy') throw new Error('응답이 끝난 뒤 다시 적용해 주세요.');
+    const cur = await currentChat();
+    if (!cur || chatKey(cur) !== key) throw new Error('열린 채팅이 바뀌었습니다. 다시 선택해 주세요.');
+    if (cur.chat.isStreaming || incompleteChat(cur.chat)) throw new Error('채팅을 모두 불러오고 응답이 끝난 뒤 다시 적용해 주세요.');
+    const modules = legacyModules(cur);
+    if ((cur.chat.bindedPersona || '') !== personaId || modules.length !== (cur.chat.modules || []).length) {
+      cur.chat.bindedPersona = personaId;
+      if (settings.chatMods?.[key]) cur.chat.modules = modules;
+      await Risuai.setChatToIndex(cur.ci, cur.chi, cur.chat);
+    }
+    retireLegacyOwnership(cur);
+    settings.chatModSource ||= {};
+    if (personaId && source === 'vault') {
+      profileId ||= settings.links?.[personaId];
+      settings.chatModSource[key] = { vaultId: personaId, profileId, names: normalizeMods(mods) };
+      if (profileId) { settings.published ||= {}; settings.published[personaId] = profileId; }
+    } else if (personaId) {
+      settings.chatModSource[key] = { originalId: personaId };
+    } else delete settings.chatModSource[key];
+    if (source === 'original' || dropInject) delete settings.inject[key];
+    await saveSettings();
+    await reconcileModules(cur);
+  });
+}
+function applyChatModules(mods, expectedKey, injection) {
+  return dbWrite(async () => {
+    const cur = await currentChat();
+    if (!cur || chatKey(cur) !== expectedKey) throw new Error('열린 채팅이 바뀌었습니다. 다시 선택해 주세요.');
+    if (injection) settings.inject[expectedKey] = { ...injection, modules: normalizeMods(mods) };
+    else delete settings.inject[expectedKey];
+    await saveSettings();
+    await reconcileModules(cur);
+  });
+}
+// Read the full module records once per picker opening. Keep only names and IDs for display.
+async function moduleList() {
   const db = await getDb(['modules']);
   ui.modList = (db.modules || []).filter((m) => m && m.id && m.namespace !== STORE_NS)
     .map((m) => ({ id: m.id, name: clean(m.name) || '(이름 없음)' })).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
@@ -957,13 +1181,20 @@ async function currentCharInfo(ci) {
 }
 async function beforeRequest(messages, type) {
   try {
-    if (type !== 'model') return messages;
+    if (type !== 'model' || unloading) return messages;
     if (!settings) await loadSettings();
     const defs = settings.botDefaults || {};
-    if (!Object.keys(settings.inject || {}).length && !Object.keys(defs).length) return messages;
+    const syncModules = hasModulePreferences();
+    if (!syncModules && !Object.keys(settings.inject || {}).length && !Object.keys(defs).length) return messages;
     const cur = await currentChat();
     if (!cur) return messages;
     const key = cur.chat.id || `${cur.ci}:${cur.chi}:${cur.chat.name || ''}`;
+    if (syncModules) {
+      // Rerolls and group sends bypass editinput. Lore is already assembled here,
+      // so this reconciliation can only affect a subsequent request.
+      try { await syncCurrentModules(cur); }
+      catch (e) { console.warn('[persona_forge] 요청 모듈 동기화 실패', e); }
+    }
     let text = settings.inject[key]?.text || '';
     // bot default: only for chats with no injection and no persona of their own
     if (!text && Object.keys(defs).length && !cur.chat.bindedPersona) {
@@ -1048,7 +1279,11 @@ async function qmInject() {
 // Shell: header (title + actions) / tabs / scrolling body / bottom bar. 100dvh grid, so the bar never covers content.
 // Edit-tab controls update the draft in place (no re-render), so focus and scroll survive.
 const CSS = `
-:root{color-scheme:dark;--bg:#131619;--surface:#1c2024;--input:#15191d;--line:#3d444b;--line2:#2d3339;--text:#f0eee8;--sub:#abb2b7;--accent:#e8be78;--accent-bg:#e8be7814;--ok:#9bccae;--danger:#f0a3a6;--danger-bg:#f0a3a614}
+/* Keep the iframe canvas in the host scheme. Only workshop content gets the chosen palette. */
+body{--bg:#202931;--surface:#29343d;--input:#202931;--line:#516068;--line2:#45525b;--text:#eff3ef;--sub:#bac6c7;--accent:#a7d6bd;--accent-bg:#31473d;--on-accent:#15251b;--ok:#a7d6bd;--danger:#f4acae;--danger-bg:#553238;--control-scheme:dark}
+body[data-palette=light]{--bg:#faf8f2;--surface:#fffdf8;--input:#faf8f2;--line:#c4c9bd;--line2:#d5d6c9;--text:#292e27;--sub:#5d675e;--accent:#385c46;--accent-bg:#e5ecdf;--on-accent:#fffdf8;--ok:#315f43;--danger:#943238;--danger-bg:#f6e4e3;--control-scheme:light}
+body{color-scheme:var(--control-scheme)}
+
 *{box-sizing:border-box}[hidden]{display:none!important}html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/22px system-ui,-apple-system,'Apple SD Gothic Neo','Noto Sans KR','Malgun Gothic',sans-serif;-webkit-text-size-adjust:100%}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -1080,21 +1315,21 @@ input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid v
 .segc button{flex:1;min-height:42px;border:0;border-left:1px solid var(--line);background:none;color:var(--sub);cursor:pointer;padding:0 8px;font-size:14px}
 .segc button:first-child{border-left:0}.segc button.on{background:var(--accent-bg);color:var(--text);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
 .btn{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:var(--surface);cursor:pointer;font-size:14px;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
-.btn:hover{border-color:var(--sub)}.btn.pri{background:var(--accent);border-color:var(--accent);color:#141826;font-weight:700}
+.btn:hover{border-color:var(--sub)}.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:700}
 .btn.ghost{background:none;border-color:transparent;color:var(--accent);min-height:32px;padding:0 8px;font-size:13px}.btn.ghost:hover{background:var(--accent-bg)}
 .btn.sm{min-height:36px;padding:0 12px;font-size:13px}.btn.danger{color:var(--danger)}.btn.danger:hover{background:var(--danger-bg);border-color:var(--danger)}
 .btn:disabled{opacity:.45;cursor:default}
 .who{display:flex;gap:16px;align-items:flex-start}
-.ava{position:relative;width:88px;height:88px;flex:none;border-radius:12px;border:1px solid var(--line);background:var(--input) center/cover no-repeat;display:flex;align-items:center;justify-content:center;font-size:34px;color:#5d6578;cursor:pointer}
+.ava{position:relative;width:88px;height:88px;flex:none;border-radius:12px;border:1px solid var(--line);background:var(--input) center/cover no-repeat;display:flex;align-items:center;justify-content:center;font-size:34px;color:var(--sub);cursor:pointer}
 .ava .edit{position:absolute;left:0;right:0;bottom:0;font-size:11px;line-height:20px;text-align:center;background:#0009;color:#fff;border-radius:0 0 11px 11px}
 .who .f{flex:1;min-width:0}
 .badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 .badge{font-size:12px;line-height:18px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--sub)}
-.badge.ok{color:var(--ok);border-color:#8dd6b055}.badge.acc{color:var(--accent);border-color:#a7b8ff55}.badge.warn{color:var(--danger);border-color:#ffabb555}
-.menu{position:absolute;z-index:20;top:96px;left:0;min-width:200px;background:#202534;border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 10px 30px #0008}
+.badge.ok{color:var(--ok);border-color:var(--line)}.badge.acc{color:var(--accent);border-color:var(--line)}.badge.warn{color:var(--danger);border-color:var(--line)}
+.menu{position:absolute;z-index:20;top:96px;left:0;min-width:200px;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 10px 30px #0008}
 .menu button,.menu label{display:flex;width:100%;min-height:40px;align-items:center;padding:0 10px;border:0;background:none;border-radius:6px;cursor:pointer;font-size:14px;color:var(--text)}
 .menu button:hover,.menu label:hover{background:var(--accent-bg)}
-pre{white-space:pre-wrap;word-break:break-word;margin:0;font:12.5px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#cdd5e3}
+pre{white-space:pre-wrap;word-break:break-word;margin:0;font:12.5px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--text)}
 details.prev summary{cursor:pointer;list-style:none;font-weight:600;font-size:16px}details.prev summary::-webkit-details-marker{display:none}
 details.prev summary::after{content:'펼치기';float:right;font-size:12px;color:var(--sub);font-weight:400}details.prev[open] summary::after{content:'접기'}
 details.prev pre{margin-top:12px}
@@ -1111,21 +1346,21 @@ details.prev pre{margin-top:12px}
 .bar{border-top:1px solid var(--line2);background:var(--bg);padding:12px 16px calc(12px + env(safe-area-inset-bottom))}
 .bar .in{max-width:1200px;margin:0 auto;display:flex;gap:8px;justify-content:flex-end}
 @media(max-width:599px){.bar .in .btn{flex:1}.bar .in #applymore{flex:none}}
-.toast{position:fixed;left:50%;transform:translateX(-50%);top:12px;z-index:40;background:#252b3a;border:1px solid var(--line);border-radius:10px;padding:10px 16px;font-size:14px;max-width:min(92vw,560px);box-shadow:0 8px 24px #0007}
-.toast.err{background:#3a2229;border-color:#ffabb566}
+.toast{position:fixed;left:50%;transform:translateX(-50%);top:12px;z-index:40;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 16px;font-size:14px;max-width:min(92vw,560px);box-shadow:0 8px 24px #0007}
+.toast.err{background:var(--danger-bg);border-color:var(--danger)}
 .scrim{position:fixed;inset:0;z-index:30;background:#000a;display:flex;align-items:center;justify-content:center;padding:16px}
 .sheet{width:100%;max-width:520px;max-height:min(86dvh,720px);overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:20px}
 @media(max-width:599px){.scrim{align-items:flex-end;padding:0}.sheet{max-width:none;border-radius:14px 14px 0 0;padding:20px 16px calc(20px + env(safe-area-inset-bottom))}}
 .sheet h3{margin:0 0 4px;font-size:18px;line-height:26px}
-.notice{background:#e8b85b1a;border:1px solid #e8b85b55;border-radius:10px;padding:8px 10px;margin:0 0 10px;font-size:12.5px;line-height:1.6;display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.notice{background:var(--accent-bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:0 0 10px;font-size:12.5px;line-height:1.6;display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .vgroup h3{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 pre.diff{max-height:52vh;overflow:auto;background:var(--input);border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
-pre.diff .da{color:#8fd19e;background:#2e7d4a22;display:inline-block;width:100%}pre.diff .dr{color:#f19a9a;background:#9b2c2c22;display:inline-block;width:100%;text-decoration:line-through;text-decoration-color:#f19a9a66}pre.diff .ds{color:var(--sub)}
+pre.diff .da{color:var(--ok);background:var(--accent-bg);display:inline-block;width:100%}pre.diff .dr{color:var(--danger);background:var(--danger-bg);display:inline-block;width:100%;text-decoration:line-through;text-decoration-color:var(--danger)}pre.diff .ds{color:var(--sub)}
 .portrait-tile .nothumb{display:flex;align-items:center;justify-content:center;aspect-ratio:208/304;width:100%;background:var(--input);border-radius:8px;font-size:28px;opacity:.5}
 .brand h1 .ver{font-size:12px;font-weight:500;color:var(--sub);margin-left:4px;letter-spacing:0}
-.stor-h{margin:18px 0 6px;font-size:14px;line-height:20px}.stor{border:1px solid #ffffff1a;border-radius:10px;padding:6px 10px;margin-bottom:6px}
+.stor-h{margin:18px 0 6px;font-size:14px;line-height:20px}.stor{border:1px solid var(--line);border-radius:10px;padding:6px 10px;margin-bottom:6px}
 .stor-row{display:flex;justify-content:space-between;gap:10px;padding:5px 0;font-size:13px;line-height:20px}.stor-row b{font-weight:600}.stor-row span{color:var(--sub);text-align:right}
-.stor-row.tot{border-top:1px solid #ffffff1a;margin-top:2px}.stor-big{margin:0 0 4px;padding-left:18px;font-size:12px;line-height:18px}
+.stor-row.tot{border-top:1px solid var(--line);margin-top:2px}.stor-big{margin:0 0 4px;padding-left:18px;font-size:12px;line-height:18px}
 .opt{display:block;border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-top:10px;cursor:pointer}
 .opt.on{border-color:var(--accent);background:var(--accent-bg)}
 .opt .t{display:flex;gap:10px;align-items:center;font-weight:600}.opt .t input{accent-color:var(--accent);width:18px;height:18px}
@@ -1140,7 +1375,7 @@ pre.diff .da{color:#8fd19e;background:#2e7d4a22;display:inline-block;width:100%}
 .steps{display:flex;gap:6px;overflow-x:auto;padding:2px 0 12px;scrollbar-width:none}.steps::-webkit-scrollbar{display:none}
 .steps button{flex:none;display:flex;align-items:center;gap:6px;min-height:40px;padding:0 14px 0 8px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--sub);cursor:pointer;font-size:14px}
 .steps button .num{width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:var(--input);font-size:12px}
-.steps button.on{border-color:var(--accent);color:var(--text);font-weight:600}.steps button.on .num{background:var(--accent);color:#141826}
+.steps button.on{border-color:var(--accent);color:var(--text);font-weight:600}.steps button.on .num{background:var(--accent);color:var(--on-accent)}
 .stepnav{display:flex;justify-content:space-between;margin:-4px 0 16px}
 .cg{margin-top:16px}.cg:first-of-type{margin-top:4px}.cg .lab{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:13px;color:var(--sub)}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
@@ -1169,10 +1404,10 @@ button{touch-action:manipulation}button:disabled{cursor:default}
 .ico{width:18px;height:18px;flex:none;vertical-align:middle}
 .top{max-width:1380px;padding:18px 28px 14px;gap:6px}
 .brand{display:flex;align-items:center;gap:12px;flex:1;min-width:0}
-.brand>div{min-width:0}.brandmark{display:grid;place-items:center;width:40px;height:40px;flex:none;border:1px solid #e8be784a;border-radius:12px;color:var(--accent);background:var(--accent-bg)}
+.brand>div{min-width:0}.brandmark{display:grid;place-items:center;width:40px;height:40px;flex:none;border:1px solid var(--line);border-radius:12px;color:var(--accent);background:var(--accent-bg)}
 .brandmark .ico{width:24px;height:24px}.brand h1{font-size:19px;letter-spacing:-.045em}
 .brand small{display:block;color:var(--sub);font-size:10px;line-height:14px;letter-spacing:.18em}
-.ibtn{height:44px;gap:7px;color:#c0c5c9}.ibtn.icon-only{width:44px;padding:0}
+.ibtn{height:44px;gap:7px;color:var(--sub)}.ibtn.icon-only{width:44px;padding:0}
 .tabs{max-width:1380px;display:flex;gap:24px;padding:0 28px}
 .tabs button{display:flex;align-items:center;justify-content:center;gap:8px;padding:0 4px;height:48px}
 .tabs button.on{color:var(--accent)}.tabs button .ico{width:16px;height:16px}
@@ -1180,75 +1415,74 @@ button{touch-action:manipulation}button:disabled{cursor:default}
 .body{max-width:1380px;padding:26px 28px 32px}
 .cols{gap:28px}.card{border-radius:14px;padding:22px;margin-bottom:18px}
 .sec{font-size:17px;letter-spacing:-.035em;margin-bottom:18px;flex-wrap:wrap}
-.field>.lab,.cg .lab{color:#c6cbce;font-size:13px}.hint{line-height:1.65}
+.field>.lab,.cg .lab{color:var(--sub);font-size:13px}.hint{line-height:1.65}
 .grid2{gap:20px}.field{margin-top:20px}
 input[type=text],input[type=search],select,textarea{border-color:var(--line);border-radius:9px;min-width:0;transition:border-color .12s}
-input::placeholder,textarea::placeholder{color:#838e98;opacity:1}
-input:hover,textarea:hover,select:hover{border-color:#687079}
+input::placeholder,textarea::placeholder{color:var(--sub);opacity:1}
+input:hover,textarea:hover,select:hover{border-color:var(--sub)}
 textarea{line-height:1.8;min-height:100px}textarea.tall{min-height:180px}
 .segc{border-color:var(--line2);padding:3px;gap:3px;background:var(--input)}
 .segc button{border:0;border-radius:5px;min-height:36px;padding:4px 8px}
-.segc button.on{background:#34352f;color:#f5d399;box-shadow:none}
+.segc button.on{background:var(--accent-bg);color:var(--accent);box-shadow:none}
 .sec>.segc{flex:none}.segc[data-mode] button{white-space:nowrap;padding-inline:12px}
-.btn{border-radius:9px}.btn.pri{color:#241d12;background:var(--accent)}
-.btn.pri:hover{background:#f2cd90;border-color:#f2cd90}
+.btn{border-radius:9px}.btn.pri{color:var(--on-accent);background:var(--accent)}
+.btn.pri:hover{background:var(--accent);border-color:var(--accent)}
 .btn.ghost{color:var(--sub)}.btn.ghost:hover{color:var(--accent)}
 .badge{font-size:11px;padding:3px 9px;background:var(--input)}
-.badge.acc{color:var(--accent);border-color:#e8be7855}.badge.ok{border-color:#9bccae55}
-.badge.warn{border-color:#f0a3a655}.badges{align-items:center}
-.idc{background:linear-gradient(115deg,#272925,#1c2024 65%);border-color:#49483b;padding:22px}
-.idc .who{gap:20px;align-items:center}.idc .ava{width:78px;height:88px;border-radius:12px;color:var(--accent);background-color:#202522;border-color:#575344}
+.badge.acc{color:var(--accent);border-color:var(--line)}.badge.ok{border-color:var(--line)}
+.badge.warn{border-color:var(--line)}.badges{align-items:center}
+.idc{background:var(--accent-bg);border-color:var(--line);padding:22px}
+.idc .who{gap:20px;align-items:center}.idc .ava{width:78px;height:88px;border-radius:12px;color:var(--accent);background-color:var(--accent-bg);border-color:var(--line)}
 .idc .ava>.ico{width:34px;height:34px}.ava .edit{font-size:10px;background:#111a}
 .identity-fields{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:12px}
-.inputlabel{display:block;min-width:0}.inputlabel>span,.control-label{display:block;color:#bbc0bd;font-size:11px;margin:0 0 5px;letter-spacing:.02em}
+.inputlabel{display:block;min-width:0}.inputlabel>span,.control-label{display:block;color:var(--sub);font-size:11px;margin:0 0 5px;letter-spacing:.02em}
 .identity-options{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px}
 .idc .badges{margin-top:14px}.idc input[data-f=name]{font-weight:600;font-size:17px}
-.menu{left:22px;top:122px;background:#242a2e}.menu label{cursor:pointer}
+.menu{left:22px;top:122px;background:var(--surface)}.menu label{cursor:pointer}
 .workspace-heading{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:24px 0 12px}
 .workspace-heading h2{font-size:14px;font-weight:600;margin:0}.workspace-heading span{color:var(--sub);font-size:11px}
 .steps{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;padding:0 0 18px;overflow:visible}
 .steps button{min-width:0;min-height:58px;flex-direction:column;justify-content:center;gap:4px;padding:8px 3px;border-radius:9px;background:transparent;border-color:var(--line2);font-size:12px;line-height:18px}
-.steps button .num{width:18px;height:18px;background:transparent;color:#8f9aa4;font-size:11px}
-.steps button.on{border-color:#e8be7866;background:var(--accent-bg);color:#f3d5a2}
+.steps button .num{width:18px;height:18px;background:transparent;color:var(--sub);font-size:11px}
+.steps button.on{border-color:var(--accent);background:var(--accent-bg);color:var(--accent)}
 .steps button.on .num{background:none;color:var(--accent)}.steps button.done:not(.on) .num{color:var(--ok)}
 .stepnav{margin:2px 0 24px}.stepnav .btn{background:transparent;color:var(--sub)}
-.canon-card{padding:0;border-color:#474333;background:#22231f}
+.canon-card{padding:0;border-color:var(--line);background:var(--surface)}
 .canon-card>summary{display:flex;align-items:center;gap:10px;padding:17px 20px;cursor:pointer;list-style:none}
 .canon-card>summary::-webkit-details-marker{display:none}
 .canon-card>summary>.ico{color:var(--accent)}.canon-card>summary .summary-copy{flex:1}
 .canon-card>summary b{font-size:14px;font-weight:600;display:block}.canon-card>summary .hint{font-size:11px}
 .canon-card>summary::after{content:'＋';font-size:18px;color:var(--accent)}.canon-card[open]>summary::after{content:'−'}
 .canon-content{padding:0 20px 20px}.canon-card[open]>summary{padding-bottom:18px}
-.genbar{background:#15191b;border:1px solid var(--line2);border-radius:10px;padding:12px;margin-top:20px}
-.genbar .btn.pri{background:var(--accent-bg);border-color:#e8be7847;color:var(--accent);font-weight:500}
-.genbar .btn.pri:hover{background:#e8be7826}.genbar .row{gap:10px}
-.cg{margin-top:20px}.chips{gap:7px}.chip{border-color:#394148;border-radius:7px;color:#c8ced1;background:transparent;font-size:13px}
-.chip.on{border-color:#b3915c;background:var(--accent-bg);color:#f4d4a0;box-shadow:none}
-.side .card{background:#171b1e}.side .sec{font-size:13px;color:#b6bec3;letter-spacing:0}
-.sheet-card{padding:0!important;overflow:hidden;border-color:#444637!important}
-.sheet-card .sheet-heading{padding:18px 20px;border-bottom:1px solid #414334;display:flex;justify-content:space-between;align-items:center;color:#c3c5b8;font-size:12px}
-.live-label{display:inline-flex;align-items:center;gap:6px;font-size:10px;color:#bbc5b7}
+.genbar{background:var(--input);border:1px solid var(--line2);border-radius:10px;padding:12px;margin-top:20px}
+.genbar .btn.pri{background:var(--accent-bg);border-color:var(--accent);color:var(--accent);font-weight:500}
+.genbar .btn.pri:hover{background:var(--accent-bg)}.genbar .row{gap:10px}
+.cg{margin-top:20px}.chips{gap:7px}.chip{border-color:var(--line);border-radius:7px;color:var(--text);background:transparent;font-size:13px}
+.chip.on{border-color:var(--accent);background:var(--accent-bg);color:var(--accent);box-shadow:none}
+.side .card{background:var(--surface)}.side .sec{font-size:13px;color:var(--sub);letter-spacing:0}
+.sheet-card{padding:0!important;overflow:hidden;border-color:var(--line)!important}
+.sheet-card .sheet-heading{padding:18px 20px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;color:var(--sub);font-size:12px}
+.live-label{display:inline-flex;align-items:center;gap:6px;font-size:10px;color:var(--sub)}
 .live-label::before{content:'';width:5px;height:5px;border-radius:50%;background:var(--ok)}
-.sheet-card pre{padding:22px 20px;background:#23271f;color:#e1e4d4;font:13px/1.85 system-ui,-apple-system,'Noto Sans KR',sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;max-height:52dvh;overflow:auto}
-.sheet-foot{display:flex;justify-content:space-between;gap:8px;padding:12px 20px;border-top:1px solid #414334;color:#9fa696;font-size:10px;background:#1e221b}
+.sheet-card pre{padding:22px 20px;background:var(--accent-bg);color:var(--text);font:13px/1.85 system-ui,-apple-system,'Noto Sans KR',sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;max-height:52dvh;overflow:auto}
+.sheet-foot{display:flex;justify-content:space-between;gap:8px;padding:12px 20px;border-top:1px solid var(--line);color:var(--sub);font-size:10px;background:var(--input)}
 .side #chatstate{border-color:transparent;padding:18px 6px}.side #chatstate .field{border-top:1px solid var(--line2);padding-top:12px;margin-top:14px}
 .side #chatstate .lab{font-size:11px}.side #chatstate b{font-size:13px;font-weight:500}
 #preview{font-size:13px;line-height:1.9;padding:18px;border-radius:10px;background:var(--input);border:1px solid var(--line2)}
-.list .item{padding:16px 2px}.list .ava{color:var(--accent);background-color:#282b25}
+.list .item{padding:16px 2px}.list .ava{color:var(--accent);background-color:var(--accent-bg)}
 .vgroup{margin-top:24px}.vgroup>h3{font-size:15px;padding-bottom:8px;border-bottom:1px solid var(--line2)}
 .empty{padding:48px 16px;border:1px dashed var(--line);border-radius:10px;margin-top:20px;line-height:2}
-.bar{background:#191d20;padding:14px 28px calc(14px + env(safe-area-inset-bottom))}
+.bar{background:var(--surface);padding:14px 28px calc(14px + env(safe-area-inset-bottom))}
 .bar .in{max-width:1324px;align-items:center}.bar-note{margin-right:auto;color:var(--sub);font-size:12px;display:flex;gap:8px;align-items:center}
 .bar-note .ico{color:var(--ok);width:15px;height:15px}.bar .busy:not([hidden])~.bar-note{display:none}
 .bar #tovault{background:transparent}.bar #toapply{padding:0 22px}.bar .btn{min-height:46px}
-.sheet{border-radius:16px;background:#202529;box-shadow:0 24px 80px #0006}.sheet h3{font-size:19px;margin-bottom:8px}
-.toast{background:#2c3029;border-color:#575a49}.slot{background:#171b1e;border-color:var(--line2)}
+.sheet{border-radius:16px;background:var(--surface);box-shadow:0 24px 80px #0006}.sheet h3{font-size:19px;margin-bottom:8px}
+.toast{background:var(--surface);border-color:var(--line)}.slot{background:var(--surface);border-color:var(--line2)}
 @media(min-width:1024px){.cols{grid-template-columns:minmax(0,1fr) 320px}.side{max-height:calc(100dvh - 240px);scrollbar-width:thin}.main{min-width:0}}
 @media(min-width:1400px){.cols{grid-template-columns:minmax(0,1fr) 350px}}
 @media(max-width:1023px){.side{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:start}.side .card{margin:0}.sheet-card pre{max-height:320px}}
 @media(max-width:767px){
  .top{padding:12px 16px 10px;flex-wrap:wrap;gap:4px}.brand{flex-basis:calc(100% - 150px);order:0;gap:10px}.brand h1{font-size:18px}.brand small{font-size:9px}.brandmark{width:36px;height:36px}
- .top>#opensettings,.top>#winsize,.top>#close{order:0}.top>#new,.top>#openquick,.top>#loadpersona{order:1;flex:1;margin-top:6px;border:1px solid var(--line2);height:44px;font-size:12px;background:#1a1e21}
 }
 @media(max-width:599px){
  .tabs{padding:0 16px;gap:0;display:grid;grid-template-columns:repeat(4,1fr)}.tabs button{gap:5px;font-size:12px;height:48px}.tabs .ico{width:14px;height:14px}
@@ -1274,7 +1508,7 @@ textarea{line-height:1.8;min-height:100px}textarea.tall{min-height:180px}
 .portrait-filters{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.portrait-filters label{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap}.portrait-filters select{min-height:40px;max-width:140px}.portrait-filters .btn{min-height:40px}.portrait-filters .on{border-color:var(--accent);color:var(--accent);background:var(--accent-bg)}
 .portrait-layout{margin-top:16px}.portrait-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:3px;overflow:visible;max-height:none}
 .portrait-tile{display:block;position:relative;min-width:0;padding:0;background:var(--input);border:2px solid transparent;border-radius:10px;overflow:hidden;text-align:left;cursor:pointer}
-.portrait-tile:hover{border-color:var(--sub)}.portrait-tile[aria-pressed=true]{border-color:var(--accent);background:var(--accent-bg)}.portrait-tile[aria-pressed=true]::after{content:'선택됨';position:absolute;top:8px;right:8px;background:var(--accent);color:#17201b;border-radius:20px;padding:3px 8px;font-size:11px;font-weight:700}
+.portrait-tile:hover{border-color:var(--sub)}.portrait-tile[aria-pressed=true]{border-color:var(--accent);background:var(--accent-bg)}.portrait-tile[aria-pressed=true]::after{content:'선택됨';position:absolute;top:8px;right:8px;background:var(--accent);color:var(--on-accent);border-radius:20px;padding:3px 8px;font-size:11px;font-weight:700}
 .portrait-tile img{display:block;width:100%;height:auto;aspect-ratio:13/19;object-fit:cover}.portrait-tile b{display:block;padding:8px 7px;font-size:12px;font-weight:500;line-height:1.5}
 .portrait-bottom{flex:none;padding:12px 22px 16px;background:var(--surface);border-top:1px solid var(--line)}
 .portrait-detail{display:flex;gap:12px;align-items:center;min-height:64px}.portrait-detail img{display:block;width:44px;height:auto;aspect-ratio:13/19;object-fit:contain;border-radius:5px}.portrait-detail h4{font-size:14px;margin:0 0 4px}.portrait-detail p{margin:0}.portrait-detail p:not(.portrait-size){display:none}.portrait-size{font-size:12px;color:var(--sub)}
@@ -1285,10 +1519,75 @@ textarea{line-height:1.8;min-height:100px}textarea.tall{min-height:180px}
 /* Window mode (default): the plugin iframe always covers the screen, so the app floats as an inset window.
    Bots pin badges to screen edges above the iframe; the inset keeps the header buttons clear of them. */
 html[data-win=window],html[data-win=window] body{background:transparent}
-html[data-win=window] body::before{content:'';position:fixed;inset:0;background:#05070999}
+html[data-win=window] body::before{content:'';position:fixed;inset:0;background:rgba(0,0,0,.4)}
 html[data-win=window] .app{position:fixed;inset:0;margin:auto;width:min(1180px,calc(100vw - 144px));height:min(900px,calc(100dvh - 128px));background:var(--bg);border:1px solid var(--line);border-radius:16px;box-shadow:0 30px 90px #000b;overflow:hidden}
 html[data-win=window] .side{max-height:calc(min(900px,100dvh - 128px) - 240px)}
 @media(max-width:767px){html[data-win=window] .app{inset:64px 6px 12px;width:auto;height:auto;border-radius:14px}html[data-win=window] .side{max-height:none}}
+/* Direction A: a paper surface, ink-green actions and system serif headings. */
+.app{background:var(--bg)}
+.header-actions{display:flex;gap:4px}.top{background:var(--surface);padding-block:12px;border-bottom:1px solid var(--line2)}
+.top h1,.page-heading h2,.status-heading,.status-persona strong,.sheet h3,.sec,.quick-grid h4{font-family:ui-serif,'AppleMyungjo','Batang',serif}
+.tabs{padding-block:7px;gap:4px}
+.tabs button{border:0;border-radius:6px;height:36px;padding:0 14px;margin:0}
+.tabs button.on{color:var(--on-accent);background:var(--accent)}
+.tabs button:hover:not(.on){background:var(--accent-bg)}
+.card{border-radius:10px}
+.page-heading{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.page-heading h2,.status-heading,.quick-head h3{font-size:27px;line-height:1.32;letter-spacing:-.045em;margin:0}
+.page-heading h2 small,.quick-grid h4 small{font:500 12px system-ui,sans-serif;color:var(--sub);margin-left:4px}
+.page-intro,.quick-head p{color:var(--sub);margin:6px 0 16px}
+.origin-list{margin-top:12px;background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:0 14px}
+.origin-list .item{grid-template-columns:38px minmax(0,1fr) auto;gap:8px 12px;padding:9px 0}
+.origin-list .ava,.quick-pick .ava{background-color:var(--accent-bg);color:var(--accent);border:0;border-radius:6px;width:38px;height:44px;overflow:hidden;cursor:default}
+.ava img{width:100%;height:100%;object-fit:cover}
+.origin-list .meta b{white-space:normal;overflow-wrap:anywhere}
+.origin-row .badges{margin:2px 0 0;gap:5px;line-height:1.2}
+.origin-row .badge{padding:0 5px;border-radius:3px}.mod-count{font-size:12px;color:var(--sub)}
+.origin-row .acts{gap:4px;flex-wrap:wrap;align-items:center}
+.origin-mods{grid-column:2/-1;display:flex;align-items:center;justify-content:space-between;gap:10px;border-left:2px solid var(--accent);background:var(--accent-bg);padding:6px 10px;overflow-wrap:anywhere}
+.status-page{max-width:1020px;margin:0 auto}
+.status-where,.quick-head>small{font:500 12px/1.6 system-ui,sans-serif;color:var(--sub);margin:0 0 4px}
+.status-persona{margin:12px 0;background:var(--accent-bg);padding:12px 16px;border-left:3px solid var(--accent);border-radius:4px;display:flex;gap:12px;align-items:center;overflow-wrap:anywhere}
+.status-persona span{color:var(--accent);font-size:13px;flex:none}.status-persona strong{font-size:22px;line-height:1.4}
+.status-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.status-grid section{min-width:0}
+.status-grid h3{margin:0 0 8px;font-size:15px}.status-grid p{margin:0;overflow-wrap:anywhere}
+.status-facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;margin:0}
+.status-facts dt{color:var(--sub)}.status-facts dd{margin:0;text-align:right;overflow-wrap:anywhere}
+.side .status-grid{display:block}.side .status-grid section+section{margin-top:12px}
+.side .status-heading{font-size:18px}.side .status-persona strong{font-size:17px}
+.quick-wrap{background:transparent}
+body:has(.quick-wrap) .app{visibility:hidden}
+.quick-wrap .sheet{background:var(--bg);max-width:760px;display:flex;flex-direction:column;overflow:hidden;padding:0;}
+.quick-head,.quick-grid,.quick-wrap .foot{padding:18px 22px}
+.quick-head{padding-bottom:0}.quick-head h3{font-size:27px;margin:0}
+.quick-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start;overflow:auto;overscroll-behavior:contain;min-height:0}
+.quick-grid section{border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:12px;min-width:0}
+.quick-grid h4{margin:0 0 8px;font-size:17px;line-height:1.4}
+.quick-group h5{font-size:12px;font-weight:600;color:var(--sub);margin:10px 0 0}
+.quick-pick{display:flex;align-items:center;gap:9px;width:100%;min-height:54px;padding:6px 0;border:0;border-top:1px solid var(--line2);background:transparent;cursor:pointer;text-align:left}
+.quick-pick:hover:not(:disabled){background:var(--accent-bg)}.quick-pick:disabled{color:var(--sub)}
+.quick-name{flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.4}.quick-name b,.quick-name small{display:block}
+.quick-name small,.pick-end{font-size:12px;color:var(--sub)}.pick-end{color:var(--accent);white-space:nowrap}
+.quick-wrap .foot{margin:0;background:var(--surface);border-top:1px solid var(--line);padding-block:10px}
+#theme{white-space:nowrap;border:1px solid var(--line2)}
+@media(max-width:900px){.origin-list .item{grid-template-columns:38px minmax(0,1fr)}.origin-row .acts{grid-column:2/-1}}
+@media(max-width:767px){
+ .top{display:grid;grid-template-columns:minmax(0,1fr) auto repeat(3,38px);gap:3px;padding:8px}
+ .top .header-actions{grid-row:2;grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+ .header-actions .ibtn{border:1px solid var(--line2);background:var(--surface);width:100%}.top .brand h1{font-size:16px}.top .brandmark{display:none}
+ .top>.ibtn.icon-only{width:38px;min-width:38px}
+ .tabs{padding:5px 8px}.tabs button{height:42px;padding:0 5px}
+}
+@media(max-width:650px){
+ .page-heading h2,.quick-head h3,.status-heading{font-size:22px}
+ .origin-list{padding:0 9px}.origin-list .item{gap:5px 8px}.origin-row .acts,.origin-mods{grid-column:1/-1}
+ .origin-row .acts{justify-content:flex-start;gap:2px}.origin-row .acts .btn{min-height:44px;padding:0 7px;font-size:12px}
+ .status-grid,.quick-grid{grid-template-columns:minmax(0,1fr)}
+ .quick-wrap{align-items:center;padding:8px}.quick-wrap .sheet{border-radius:12px;max-height:91dvh}
+ .quick-head,.quick-grid,.quick-wrap .foot{padding:12px}.quick-head{padding-bottom:0}.quick-grid{gap:8px}
+ .quick-head p{font-size:13px;margin:4px 0 10px}.quick-grid section{padding:10px}.quick-grid h4{margin-bottom:4px}
+}
+
 `;
 
 const ERA_SHORT = (v) => optLabel('era', v);
@@ -1400,29 +1699,35 @@ function stepBasic(d) {
 function moduleCard(d) {
   const mods = d.modules || [];
   const known = ui.modList ? new Set(ui.modList.map((m) => m.id)) : null;
-  return `<div class="card"><h2 class="sec"><span>🧩 연결 모듈 <span class="hint">이 판을 채팅에 적용하면 그 채팅에서만 켜짐</span></span><button type="button" class="btn sm" id="modpick">모듈 고르기</button></h2>
+  return `<div class="card"><h2 class="sec"><span>🧩 연결 모듈 <span class="hint">이 판을 적용할 때 함께 켤 모듈</span></span><button type="button" class="btn sm" id="modpick">모듈 고르기</button></h2>
  ${mods.length ? `<div class="chips">${mods.map((m) => `<button type="button" class="chip on" data-moddel="${esc(m.id)}" title="빼기">${esc(m.name)}${known && !known.has(m.id) ? ' (없는 모듈)' : ''} ✕</button>`).join('')}</div>` : '<p class="hint" style="margin:0">없음 · 예: 린 슈바르처처럼 캐릭터 로어·그림을 가진 페르소나 모듈</p>'}
  <label class="chk" style="margin-top:8px"><input type="checkbox" id="nameonly" ${d.nameOnly ? 'checked' : ''}> 시트는 이름만 (프로필은 연결 모듈이 맡음)</label>
- <p class="hint" style="margin:4px 0 0">다른 판으로 바꾸거나 연결을 해제하면 공방이 켠 모듈만 꺼집니다. 직접 켠 모듈은 그대로 둡니다.</p>
+ <p class="hint" style="margin:4px 0 0">공방은 리스의 전역 모듈 목록을 사용합니다. 전환할 때 직접 켠 모듈은 유지합니다.</p>
 </div>`;
 }
-async function openModulePicker() {
+async function openModulePicker(personaId = '') {
   setBusy('모듈 목록 읽는 중…');
   let list;
   try { list = await moduleList(); } finally { setBusy(''); }
-  const sel = new Set((ui.draft.modules || []).map((m) => m.id));
-  openSheet(`<h3>연결 모듈</h3><div class="hint">이 판을 채팅에 적용할 때 그 채팅에서 켤 모듈</div>
-  <input type="search" id="mq" placeholder="검색" style="margin:12px 0 4px">
-  <div id="ml" class="list" style="max-height:50vh;overflow:auto">${list.length ? list.map((m) => `<label class="chk" data-name="${esc(m.name.toLowerCase())}"><input type="checkbox" value="${esc(m.id)}" ${sel.has(m.id) ? 'checked' : ''}> ${esc(m.name)}</label>`).join('') : '<p class="hint">설치된 모듈이 없습니다.</p>'}</div>
-  <div class="foot"><button type="button" class="btn" id="mreload">새로 읽기</button><button type="button" class="btn" id="mx">취소</button><button type="button" class="btn pri" id="mok">확인</button></div>`, (w) => {
-    w.querySelector('#mq').oninput = (e) => { const q = e.target.value.trim().toLowerCase(); w.querySelectorAll('#ml [data-name]').forEach((r) => (r.hidden = q && !r.dataset.name.includes(q))); };
+  const persona = personaId && ui.personas.find((p) => p.id === personaId);
+  if (personaId && !persona) throw new Error('원본 페르소나를 찾을 수 없습니다.');
+  const selected = persona ? originalMods(personaId) : ui.draft.modules || [];
+  const sel = new Set(selected.map((m) => m.id));
+  const installed = new Set(list.map((m) => m.id));
+  const choices = [...list, ...selected.filter((m) => !installed.has(m.id))];
+  const source = persona ? '리스 원본 · ' + persona.name : '편집 중인 판 · ' + personaName(ui.draft) + ' · ' + (ui.draft.label || '기본판');
+  openSheet(`<h3>연결 모듈 고르기</h3><div class="hint">${esc(source)}</div>
+  <input type="search" id="mq" aria-label="모듈 검색" placeholder="모듈 검색" style="margin:12px 0 4px">
+  <div id="ml" class="list" style="max-height:50vh;overflow:auto">${choices.length ? choices.map((m) => `<label class="chk" data-name="${esc(m.name.toLowerCase())}"><input type="checkbox" value="${esc(m.id)}" ${sel.has(m.id) ? 'checked' : ''}> ${esc(m.name)}${installed.has(m.id) ? '' : ' (없는 모듈)'}</label>`).join('') : '<p class="hint">설치된 모듈이 없습니다.</p>'}</div>
+  <div class="foot"><button type="button" class="btn" id="mreload">새로 읽기</button><button type="button" class="btn" id="mx">취소</button><button type="button" class="btn pri" id="mok">선택 저장</button></div>`, (w) => {
+    w.querySelector('#mq').oninput = (e) => { const q = e.target.value.trim().toLowerCase(); w.querySelectorAll('#ml [data-name]').forEach((r) => (r.hidden = !r.dataset.name.includes(q))); };
     w.querySelector('#mx').onclick = closeSheet;
-    w.querySelector('#mreload').onclick = () => act(async () => { closeSheet(); ui.modList = null; await openModulePicker(); });
+    w.querySelector('#mreload').onclick = () => act(() => openModulePicker(personaId));
     w.querySelector('#mok').onclick = () => act(async () => {
-      const ids = [...w.querySelectorAll('#ml input:checked')].map((x) => x.value);
-      const byId = new Map(list.map((m) => [m.id, m]));
-      const keep = (ui.draft.modules || []).filter((m) => ids.includes(m.id) && !byId.has(m.id)); // unknown ids stay until removed by hand
-      ui.draft.modules = [...keep, ...ids.filter((id) => byId.has(id)).map((id) => ({ id, name: byId.get(id).name }))];
+      const ids = new Set([...w.querySelectorAll('#ml input:checked')].map((x) => x.value));
+      const mods = choices.filter((m) => ids.has(m.id)).map(({ id, name }) => ({ id, name }));
+      if (persona) await saveOriginalMods(personaId, mods);
+      else ui.draft.modules = mods;
       closeSheet(); await render();
     });
   });
@@ -1492,6 +1797,9 @@ function saveFile(name, text) {
 const b64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); };
 const unb64 = (str) => Uint8Array.from(atob(str), (c) => c.charCodeAt(0));
 async function exportProfiles(list, name) {
+  const ids = new Set(list.map((p) => p.personaId));
+  for (const p of ui.personas) if (p.name === name) ids.add(p.id);
+  const personaMods = Object.fromEntries(Object.entries(settings.personaMods || {}).filter(([id]) => !name || ids.has(id)));
   const images = {};
   for (const p of list) {
     if (!p.icon || images[p.icon]) continue;
@@ -1499,14 +1807,15 @@ async function exportProfiles(list, name) {
   }
   const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   saveFile(`persona-forge-${name ? name.replace(/[\\/:*?"<>|\s]+/g, '_') + '-' : ''}${day}.json`,
-    JSON.stringify({ format: BACKUP_FORMAT, version: 1, plugin: RELEASE_VERSION, exported: new Date().toISOString(), profiles: list, images }));
+    JSON.stringify({ format: BACKUP_FORMAT, version: 1, plugin: RELEASE_VERSION, exported: new Date().toISOString(), profiles: list, images, personaMods }));
   if (!name) { settings.lastBackupAt = Date.now(); await saveSettings(); }
 }
 // Same id and same content: skipped. Same id, different content: added as a separate version. Images are saved as assets.
 async function importProfiles(text) {
   let data; try { data = JSON.parse(text); } catch (e) { throw new Error('JSON 파일이 아닙니다.'); }
   if (!data || data.format !== BACKUP_FORMAT || !Array.isArray(data.profiles)) throw new Error('페르소나 공방 백업 파일이 아닙니다.');
-  const have = new Map((await readProfiles()).map((p) => [p.id, p])), personas = new Set(ui.personas.map((p) => p.id));
+  const have = new Map((await readProfiles()).map((p) => [p.id, p]));
+  const personas = new Set((await readPersonas()).personas.map((p) => p.id));
   const paths = {}, stat = { added: 0, copies: 0, same: 0 };
   const same = (a, b) => JSON.stringify({ ...BLANK, ...a, updated: 0 }) === JSON.stringify({ ...BLANK, ...b, updated: 0 });
   for (const raw of data.profiles) {
@@ -1524,6 +1833,23 @@ async function importProfiles(text) {
     if (p.personaId && !personas.has(p.personaId)) p.personaId = '';
     if (old) { p.id = uid(); p.personaId = ''; p.label = `${clean(p.label) || '기본판'} · 가져옴`; stat.copies++; } else stat.added++;
     await storeProfile(p);
+  }
+  stat.originals = 0;
+  stat.skippedOriginals = 0;
+  for (const [id, mods] of Object.entries(data.personaMods || {})) {
+    if (!personas.has(id) || !Array.isArray(mods)) { stat.skippedOriginals++; continue; }
+    const list = normalizeMods(mods);
+    if (mods.length && !list.length) continue;
+    if (Object.hasOwn(settings.personaMods, id)) {
+      if (JSON.stringify(originalMods(id)) !== JSON.stringify(list)) stat.skippedOriginals++;
+      continue;
+    }
+    settings.personaMods = { ...settings.personaMods, [id]: list };
+    stat.originals++;
+  }
+  if (stat.originals) {
+    await saveSettings();
+    await syncCurrentModules();
   }
   return stat;
 }
@@ -1567,32 +1893,46 @@ function vaultTab() {
   <div class="acts"><button type="button" class="btn sm" data-load="${p.id}">편집</button><button type="button" class="btn sm danger" data-del="${p.id}">삭제</button></div></div>`;
   const since = list.filter((p) => (p.updated || 0) > (settings.lastBackupAt || 0)).length;
   const remind = list.length && since >= 5 ? `<div class="notice">${settings.lastBackupAt ? `마지막 파일 백업(${new Date(settings.lastBackupAt).toLocaleDateString()}) 뒤로 바뀐 판이 ${since}개 있습니다.` : `아직 파일로 백업하지 않았습니다(판 ${since}개).`} <button type="button" class="btn sm" data-export="">지금 백업</button></div>` : '';
-  return `<div class="card"><h2 class="sec"><span>보관함 <span class="hint">인물 ${groups.size} · 판 ${list.length}</span></span><span class="row"><button type="button" class="btn ghost" data-export="" ${list.length ? '' : 'disabled'}>파일로 백업</button><label class="btn ghost">파일에서 가져오기<input type="file" id="importfile" accept=".json,application/json" hidden></label><button type="button" class="btn ghost" id="flushmod" title="「${STORE_NAME}」 모듈에 사본을 만듭니다. 큰 모듈이 많으면 몇 초 걸립니다.">모듈로 내보내기</button></span></h2>
+  return `<div class="card"><h2 class="sec"><span>보관함 <span class="hint">인물 ${groups.size} · 판 ${list.length}</span></span><span class="row"><button type="button" class="btn ghost" data-export="" ${list.length || Object.keys(settings.personaMods || {}).length ? '' : 'disabled'}>파일로 백업</button><label class="btn ghost">파일에서 가져오기<input type="file" id="importfile" accept=".json,application/json" hidden></label><button type="button" class="btn ghost" id="flushmod" title="「${STORE_NAME}」 모듈에 사본을 만듭니다. 큰 모듈이 많으면 몇 초 걸립니다.">모듈로 내보내기</button></span></h2>
  ${remind}
- <p class="hint" style="margin:0 0 8px">같은 이름끼리 묶어 보여 줍니다. 「파일로 백업」은 판과 이미지를 JSON 파일 하나로 받고, 「파일에서 가져오기」로 다른 기기나 Risu에서 되살립니다.</p>
+ <p class="hint" style="margin:0 0 8px">파일 백업에는 판과 이미지, 원본별 연결 모듈이 담깁니다. 연결 모듈은 같은 원본 ID에 복원하며, 이미 지정한 모듈은 유지합니다.</p>
  ${list.length ? [...groups.entries()].map(([name, ps]) => `<div class="vgroup"><h3><span>${esc(name)} <span class="hint">${ps.length}판</span></span><span class="row">${ps.length > 1 ? `<button type="button" class="btn ghost tiny" data-compare="${esc(name)}">판 비교</button>` : ''}<button type="button" class="btn ghost tiny" data-export="${esc(name)}">파일로</button></span></h3><div class="list">${ps.map(row).join('')}</div></div>`).join('') : '<div class="empty">아직 저장한 판이 없습니다.<br>편집 화면의 「보관함 저장」으로 쌓입니다.</div>'}</div>`;
 }
 function personaTab() {
-  const rows = ui.personas.map((p, i) => ({ p, i })), linkedSet = new Set(Object.keys(settings.links));
-  return `<div class="card"><h2 class="sec"><span>원본 페르소나 <span class="hint">리스 목록 ${ui.personas.length}개</span></span><button type="button" class="btn sm" id="importall">전체 보관함으로</button></h2>
- <p class="hint" style="margin:0 0 8px">리스 원본은 여기서 보관함으로 가져오기만 합니다. 채팅에 쓰는 페르소나는 보관함에서 고르고, 적용할 때 리스 페르소나로 저장됩니다.</p>
- <input type="search" id="pq" placeholder="이름·설명 검색" style="margin-bottom:8px">
- <div class="list">${rows.length ? rows.map(({ p, i }) => {
-    const b = [i === ui.selectedPersona ? '<span class="badge">전역 사용</span>' : '', p.id && p.id === ui.boundId ? '<span class="badge ok">이 채팅에 연결됨</span>' : '', linkedSet.has(p.id) ? '<span class="badge acc">보관함에 있음</span>' : ''].join(' ');
-    return `<div class="item" data-q="${esc((p.name + ' ' + (p.personaPrompt || '')).toLowerCase())}"><div class="ava" data-img="${esc(p.icon)}">👤</div>
-  <div class="meta"><b>${esc(p.name)}</b>${b.trim() ? `<div class="badges" style="margin:4px 0 2px">${b}</div>` : ''}<small>${esc(String(p.personaPrompt || '').replace(/\s+/g, ' ').slice(0, 80))}</small></div>
-  <div class="acts"><button type="button" class="btn sm" data-pload="${i}">편집기로</button><button type="button" class="btn sm" data-pimport="${i}">${linkedSet.has(p.id) ? '다시 저장' : '보관함에 저장'}</button></div></div>`;
-  }).join('') : '<div class="empty">페르소나가 없습니다.</div>'}</div></div>`;
+  const linked = settings.links || {};
+  return `<section class="origin-page"><div class="page-heading"><h2>원본 페르소나 <small>${ui.personas.length}개</small></h2><button type="button" class="btn sm" id="importall">전체 보관함으로</button></div>
+ <p class="page-intro">이 채팅에 연결할 원본과 함께 켤 모듈을 고르세요.</p>
+ <input type="search" id="pq" aria-label="원본 이름·설명 검색" placeholder="이름·설명 검색" value="${esc(ui.originQuery || '')}">
+ <div class="list origin-list">${ui.personas.length ? ui.personas.map((p, i) => {
+    const badges = [i === ui.selectedPersona ? '<span class="badge">전역 사용</span>' : '', p.id && p.id === ui.boundId ? '<span class="badge ok">이 채팅에 연결됨</span>' : '', linked[p.id] ? '<span class="badge acc">보관함에 있음</span>' : ''].join('');
+    const mods = originalMods(p.id), expanded = ui.expandedPersona === (p.id || i);
+    const id = esc(p.id), noId = !p.id && i === ui.selectedPersona, disabled = noId ? 'disabled' : '';
+    return `<div class="item origin-row" data-pindex="${i}"><div class="ava" data-list-img="${esc(p.icon)}">${icon('user')}</div>
+ <div class="meta"><b>${esc(p.name || '(이름 없음)')}</b><div class="badges">${badges}<span class="mod-count">모듈 ${mods.length}개</span></div>${noId ? '<small>리스에서 이 원본을 채팅에 한 번 연결해 주세요.</small>' : ''}</div>
+ <div class="acts"><button type="button" class="btn sm pri" data-pbind="${id}" ${disabled}>이 채팅에 연결</button><button type="button" class="btn sm" data-pmods="${id}" aria-expanded="${expanded}" aria-controls="pmod-${i}" ${disabled}>🧩 모듈</button><button type="button" class="btn ghost" data-pload="${i}">편집기로</button><button type="button" class="btn ghost" data-pimport="${i}">${linked[p.id] ? '다시 저장' : '보관함에 저장'}</button></div>
+ <div id="pmod-${i}" class="origin-mods" ${expanded ? '' : 'hidden'}><span>${mods.length ? mods.map((m) => esc(m.name)).join(' · ') : '연결 모듈 없음'}</span><button type="button" class="btn sm" data-pmodedit="${id}">모듈 편집</button></div></div>`;
+  }).join('') : '<div class="empty">원본 페르소나가 없습니다.</div>'}</div></section>`;
 }
 function chatStateHtml(cs) {
   if (!cs) return '<h2 class="sec">현재 채팅</h2><div class="hint">열린 채팅이 없습니다.</div>';
-  const bound = cs.boundName ? `<b>${esc(cs.boundName)}</b>` : '<span class="hint">없음 (전역 페르소나 사용)</span>';
-  const inj = cs.inject ? `<b>${esc(cs.inject.name)}${cs.inject.label ? ' · ' + esc(cs.inject.label) : ''}</b>` : '<span class="hint">꺼짐</span>';
-  return `<h2 class="sec">현재 채팅</h2><div class="hint" style="margin-bottom:8px">${esc(cs.where)}</div>
-  <div class="field"><div class="lab"><span>연결된 페르소나</span>${cs.boundName ? '<button type="button" class="btn ghost" id="unbind">해제</button>' : ''}</div>${bound}</div>
-  <div class="field"><div class="lab"><span>설명 주입</span>${cs.inject ? '<button type="button" class="btn ghost" id="unjectcur">해제</button>' : ''}</div>${inj}</div>
-  ${cs.botId ? `<div class="field"><div class="lab"><span>이 봇 기본 페르소나</span><span class="hint">연결·주입이 없는 채팅에 설명으로 넣음</span></div>
-   <select id="botdef" aria-label="이 봇 기본 페르소나"><option value="">없음</option>${ui.profiles.map((p) => `<option value="${esc(p.id)}" ${p.id === cs.botDefault ? 'selected' : ''}>${esc(personaName(p))}${p.label ? ' · ' + esc(p.label) : ''}</option>`).join('')}</select></div>` : ''}`;
+  const def = ui.profiles.find((p) => p.id === cs.botDefault);
+  const withLabel = (name, label) => [name, label].filter(Boolean).join(' · ');
+  const globalName = cs.globalName || '기본 사용자';
+  const inj = cs.inject && withLabel(cs.inject.name, cs.inject.label);
+  const defName = def && withLabel(personaName(def), def.label);
+  const defaultActive = !ui.boundId && defName;
+  const how = inj ? '설명 주입' : cs.boundName ? '연결' : defaultActive ? '봇 기본' : '전역';
+  const name = inj || cs.boundName || defaultActive || globalName;
+  return `<p class="status-where">${esc(cs.where)}</p><h2 class="status-heading">이 채팅의 현재 상태</h2>
+  <div class="status-persona"><span>${esc(how)}</span><strong>${esc(name)}</strong></div>
+  <div class="status-grid"><section><h3>적용 방식</h3>
+  <dl class="status-facts"><dt>연결</dt><dd>${esc(cs.boundName || '없음')} ${ui.boundId ? '<button type="button" class="btn ghost" id="unbind">연결 해제</button>' : ''}</dd>
+  <dt>설명 주입</dt><dd>${esc(inj || '꺼짐')} ${cs.inject ? '<button type="button" class="btn ghost" id="unjectcur">해제</button>' : ''}</dd>
+  <dt>봇 기본</dt><dd>${esc(defName || '미지정')}</dd><dt>전역</dt><dd>${esc(globalName)}</dd></dl></section>
+  <section><h3>공방이 켠 모듈</h3><p>${esc(cs.ownedModules.join(' · ') || '없음')}</p>
+  <small>일반 채팅에서는 입력할 때 현재 페르소나에 맞춰 전역 모듈을 바꿉니다.</small></section></div>
+  ${cs.botId ? `<div class="field"><label for="botdef" class="control-label">이 봇 기본 페르소나 · 연결·주입이 없는 채팅의 설명</label>
+   <select id="botdef" aria-label="이 봇 기본 페르소나"><option value="">없음</option>${ui.profiles.map((p) => `<option value="${esc(p.id)}" ${p.id === cs.botDefault ? 'selected' : ''}>${esc(withLabel(personaName(p), p.label))}</option>`).join('')}</select></div>` : ''}`;
 }
 function applyTab() {
   const rows = Object.entries(settings.inject || {});
@@ -1600,24 +1940,29 @@ function applyTab() {
   const defCard = defs.length ? `<div class="card"><h2 class="sec"><span>봇 기본 페르소나 <span class="hint">${defs.length}개</span></span></h2>
   <p class="hint" style="margin:0 0 8px">그 봇의 채팅 중 페르소나 연결·설명 주입이 없는 채팅에 이 판의 시트를 설명으로 넣습니다. 이름표와 이미지는 그대로입니다.</p>
   <div class="list">${defs.map(([bid, v]) => { const p = ui.profiles.find((x) => x.id === v.pid); return `<div class="item"><div class="ava">🤖</div><div class="meta"><b>${esc(v.bot || '봇')}</b><small>${p ? esc(personaName(p) + (p.label ? ' · ' + p.label : '')) : '보관함에서 지워진 판'}</small></div><div class="acts"><button type="button" class="btn sm danger" data-undef="${esc(bid)}">해제</button></div></div>`; }).join('')}</div></div>` : '';
-  return `<div class="cols"><div class="main">
+  return `<div class="status-page"><div class="main">
  <div class="card" id="chatstate"><h2 class="sec">현재 채팅</h2><div class="hint">불러오는 중…</div></div>
  <div class="card"><h2 class="sec"><span>설명 주입 중인 채팅 <span class="hint">${rows.length}개</span></span></h2>
   <p class="hint" style="margin:0 0 8px">주입은 페르소나를 바꾸지 않고 그 채팅의 요청에 설명을 덧붙입니다. 모델에게 기존 페르소나 설명보다 우선하라고 알리지만, 이름표와 이미지는 그대로입니다.</p>
   <div class="list">${rows.length ? rows.map(([k, v]) => `<div class="item"><div class="ava">💬</div><div class="meta"><b>${esc(v.name)}${v.label ? ' · ' + esc(v.label) : ''}</b><small>${esc(v.where || k)}</small></div><div class="acts"><button type="button" class="btn sm danger" data-unject="${esc(k)}">해제</button></div></div>`).join('') : '<div class="empty">주입 중인 채팅이 없습니다.</div>'}</div></div>
 ${defCard}
-</div><aside class="side"></aside></div>`;
+</div></div>`;
 }
 
 async function chatState() {
   const cur = await currentChat().catch(() => null);
   if (!cur) return null;
-  if (!ui.personas.length) await readPersonas().catch(() => {});
-  const key = cur.chat.id || `${cur.ci}:${cur.chi}:${cur.chat.name || ''}`;
-  const bot = await currentCharInfo(cur.ci), charName = bot.name;
+  const db = await getDb(moduleDbKeys);
+  if (!Array.isArray(db.personas)) throw new Error('리스 페르소나 목록을 읽지 못했습니다.');
+  ui.personas = db.personas; ui.selectedPersona = db.selectedPersona ?? -1; ui.personasOk = true;
+  const key = chatKey(cur), bot = await currentCharInfo(cur.ci);
   ui.boundId = cur.chat.bindedPersona || '';
-  const bp = ui.boundId && ui.personas.find((p) => p.id === ui.boundId);
-  return { key, where: [charName, cur.chat.name].filter(Boolean).join(' · ') || '현재 채팅', boundName: bp ? bp.name : '', inject: settings.inject[key] || null, botId: bot.id, botName: bot.name, botDefault: (bot.id && (settings.botDefaults || {})[bot.id]?.pid) || '' };
+  const { bound, mods } = await effectiveModules(cur, db);
+  const owned = new Set(settings.globalMods || []), enabled = new Set(db.enabledModules || []);
+  return { key, where: [bot.name, cur.chat.name].filter(Boolean).join(' · ') || '현재 채팅',
+    boundName: bound?.name || '', globalName: db.personas[db.selectedPersona]?.name || '', inject: settings.inject[key] || null,
+    botId: bot.id, botName: bot.name, botDefault: (bot.id && (settings.botDefaults || {})[bot.id]?.pid) || '',
+    ownedModules: mods.filter(m => owned.has(m.id) && enabled.has(m.id)).map(m => m.name) };
 }
 async function fillChatState() {
   const box = document.getElementById('chatstate'); if (!box) return;
@@ -1626,7 +1971,7 @@ async function fillChatState() {
   box.innerHTML = chatStateHtml(ui.cs);
   const $ = (id) => document.getElementById(id);
   if ($('unbind')) $('unbind').onclick = () => act(async () => { await bindChat(''); toast('이 채팅의 페르소나 연결을 해제했습니다. 전역 페르소나를 씁니다.'); await fillChatState(); });
-  if ($('unjectcur')) $('unjectcur').onclick = () => act(async () => { delete settings.inject[ui.cs.key]; await applyChatModules([]); toast('이 채팅의 설명 주입을 해제했습니다.'); await render(); });
+  if ($('unjectcur')) $('unjectcur').onclick = () => act(async () => { await applyChatModules([], ui.cs.key, null); toast('이 채팅의 설명 주입을 해제했습니다.'); await render(); });
   if ($('botdef')) $('botdef').onchange = (e) => act(async () => {
     const cs = ui.cs, pid = e.target.value; settings.botDefaults = settings.botDefaults || {};
     if (pid) settings.botDefaults[cs.botId] = { pid, bot: cs.botName }; else delete settings.botDefaults[cs.botId];
@@ -1637,6 +1982,53 @@ async function fillChatState() {
   });
 }
 
+// Chrome composites a transparent iframe only when its root scheme matches the host.
+async function matchHostColorScheme() {
+  let type = 'dark';
+  try {
+    const colors = await Risuai.getColorScheme();
+    type = colors?.scheme?.type || colors?.type || 'dark';
+  } catch {}
+  let fork = false;
+  try {
+    const models = Risuai.backgroundModels;
+    fork = typeof models === 'object' && models !== null;
+  } catch {}
+  document.documentElement.style.colorScheme = type === 'light' ? 'light' : fork ? 'dark' : '';
+}
+
+const themeLabels = { auto: '자동', light: '밝게', dark: '어둡게' };
+const systemTheme = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : null;
+function showTheme() {
+  const choice = Object.hasOwn(themeLabels, settings?.theme) ? settings.theme : 'auto';
+  document.body.dataset.palette = choice === 'auto' ? (systemTheme?.matches === false ? 'light' : 'dark') : choice;
+  const button = document.getElementById('theme');
+  if (button) {
+    button.textContent = themeLabels[choice];
+    button.title = '테마 · ' + themeLabels[choice] + ' (눌러서 변경)';
+    button.setAttribute('aria-label', button.title);
+  }
+}
+systemTheme?.addEventListener('change', () => { if (document.body && settings?.theme === 'auto') showTheme(); });
+
+// Decode avatars as their rows approach the viewport. Release each temporary blob URL after decoding.
+function loadListAvatars(container) {
+  const load = async (el) => {
+    const url = await imageUrl(el.dataset.listImg);
+    if (!url) return;
+    if (!el.isConnected) { URL.revokeObjectURL(url); return; }
+    const img = new Image(); img.alt = '';
+    img.onload = img.onerror = () => URL.revokeObjectURL(url);
+    img.src = url;
+    el.replaceChildren(img);
+  };
+  const observer = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) if (isIntersecting) { observer.unobserve(target); load(target); }
+  }, { rootMargin: '150px' });
+  container.avatarObserver = observer;
+  container.querySelectorAll('[data-list-img]').forEach((el) => { if (el.dataset.listImg) observer.observe(el); });
+}
+
 async function render() {
   syncPortrait(ui.draft);
   const d = ui.draft;
@@ -1645,11 +2037,13 @@ async function render() {
   const keepScroll = ui.lastTab === ui.tab ? document.querySelector('.scroll')?.scrollTop || 0 : 0;
   ui.lastTab = ui.tab;
   document.documentElement.dataset.win = settings.winSize === 'full' ? 'full' : 'window';
+  document.querySelector('.origin-list')?.avatarObserver?.disconnect();
   document.body.innerHTML = `<style>${CSS}</style><div class="app">
-<header class="top"><div class="brand"><span class="brandmark">${icon('pen')}</span><div><h1>페르소나 공방 <span class="ver">v${RELEASE_VERSION}</span></h1><small>PERSONA ATELIER</small></div></div>
- <button type="button" class="ibtn" id="new" title="새로 만들기">${icon('plus')}새로 만들기</button>
- <button type="button" class="ibtn" id="openquick" title="보관함에서 이 채팅 페르소나 고르기">${icon('switch')}빠른 전환</button>
- <button type="button" class="ibtn" id="loadpersona" title="기존 페르소나 불러오기">${icon('load')}불러오기</button>
+<header class="top"><div class="brand"><span class="brandmark">${icon('pen')}</span><div><h1>페르소나 공방 <span class="ver">v${RELEASE_VERSION}</span></h1></div></div>
+ <div class="header-actions"><button type="button" class="ibtn" id="new" title="새로 만들기">${icon('plus')}새로 만들기</button>
+ <button type="button" class="ibtn" id="openquick" title="이 채팅에 연결할 페르소나 고르기">${icon('switch')}빠른 전환</button>
+ <button type="button" class="ibtn" id="loadpersona" title="기존 페르소나 불러오기"> ${icon('load')}불러오기</button></div>
+ <button type="button" class="ibtn" id="theme"></button>
  <button type="button" class="ibtn icon-only" id="opensettings" title="설정" aria-label="설정">${icon('settings')}</button>
  <button type="button" class="ibtn icon-only" id="winsize" title="${settings.winSize === 'full' ? '창으로 줄이기' : '전체 화면으로'}" aria-label="${settings.winSize === 'full' ? '창으로 줄이기' : '전체 화면으로'}">${icon(settings.winSize === 'full' ? 'shrink' : 'expand')}</button>
  <button type="button" class="ibtn icon-only" id="close" title="닫기" aria-label="닫기">${icon('close')}</button></header>
@@ -1657,6 +2051,9 @@ async function render() {
 <main class="scroll"><div class="body">${body}</div></main>
 ${ui.tab === 'edit' ? `<footer class="bar"><div class="in"><span class="busy" id="busy" role="status" style="margin-right:auto;align-self:center" hidden></span><span class="bar-note">${icon('check')}완성한 페르소나를 보관하고, 채팅에 연결하세요</span><button type="button" class="btn" id="tovault">${icon('save')}보관함 저장</button><button type="button" class="btn pri" id="toapply">이 채팅에 적용 ${icon('link')}</button><button type="button" class="btn" id="applymore" title="적용 방식 고르기" aria-label="적용 방식 고르기" style="padding:0 12px">⋯</button></div></footer>` : '<footer></footer>'}
 </div>`;
+  showTheme();
+  const originList = document.querySelector('.origin-list');
+  if (originList) loadListAvatars(originList);
   document.querySelector('.scroll').scrollTop = keepScroll;
   bind();
   syncControlA11y();
@@ -1772,6 +2169,7 @@ function openSheet(html, onBind) {
 }
 function closeSheet() {
   const wrap = document.getElementById('scrim'), returnTo = wrap?.returnTo;
+  wrap?.avatarObserver?.disconnect();
   wrap?.remove();
   const app = document.querySelector('.app'); if (app) app.inert = false;
   if (returnTo?.isConnected) returnTo.focus({ preventScroll: true });
@@ -1914,8 +2312,7 @@ async function applyBind(cs, update, dropInject) {
     if (!update) ui.draft.personaId = '';
     const entry = await savePersona(ui.draft, { overwrite: update });
     await saveProfile(ui.draft);
-    await bindChat(entry.id, ui.draft.modules);
-    if (dropInject && cs.inject) { delete settings.inject[cs.key]; await saveSettings(); }
+    await bindChat(entry.id, ui.draft.modules, 'vault', ui.draft.id, dropInject, cs.key);
     markSaved(); await readPersonas(); await render();
     toast(`「${entry.name}」을(를) ${cs.where}에 적용했습니다.`);
   } finally { setBusy(''); }
@@ -1962,8 +2359,8 @@ async function openApplySheet() {
           if (!ui.draft.id) await saveProfile(ui.draft);
           setBusy(''); await applyBind(cs, mode === 'update' && canUpdate, drop);
         } else {
-          settings.inject[cs.key] = { text: composePersona(ui.draft), name, label: ui.draft.label || '', where: cs.where, pid: ui.draft.id || '' };
-          await applyChatModules(ui.draft.modules); await render();
+          const injection = { text: composePersona(ui.draft), name, label: ui.draft.label || '', where: cs.where, pid: ui.draft.id || '' };
+          await applyChatModules(ui.draft.modules, cs.key, injection); await render();
           toast(`${cs.where}에 「${name}」 설명 주입을 켰습니다. 「채팅 적용」 탭에서 해제할 수 있습니다.`);
         }
       } finally { setBusy(''); }
@@ -2007,6 +2404,12 @@ async function staleLinks() {
   const personas = new Set(ui.personas.map((p) => p.id)), vault = new Set((await readProfiles()).map((p) => p.id));
   return Object.entries(settings.links || {}).filter(([pid, prof]) => !personas.has(pid) || !vault.has(prof)).map(([pid]) => pid);
 }
+function staleOriginalMods() {
+  if (!ui.personasOk) return [];
+  const ids = new Set(ui.personas.map((p) => p.id));
+  const recorded = new Set([...Object.keys(settings.personaMods || {}), ...Object.keys(settings.published || {})]);
+  return [...recorded].filter((id) => !ids.has(id));
+}
 async function pruneLinks() {
   const stale = await staleLinks();
   for (const pid of stale) delete settings.links[pid];
@@ -2014,8 +2417,14 @@ async function pruneLinks() {
   const vault = new Set((await readProfiles()).map((p) => p.id)), defs = settings.botDefaults || {};
   const gone = Object.keys(defs).filter((b) => !vault.has(defs[b].pid));
   for (const b of gone) delete defs[b];
-  if (stale.length || gone.length) await saveSettings();
-  return stale.length + gone.length;
+  const originals = staleOriginalMods();
+  for (const id of originals) {
+    delete settings.personaMods[id];
+    if (settings.published) delete settings.published[id];
+  }
+  const count = stale.length + gone.length + originals.length;
+  if (count) await saveSettings();
+  return count;
 }
 const fmtBytes = (b) => (b < 1024 ? `${b}B` : b < 1048576 ? `${(b / 1024).toFixed(1)}KB` : `${(b / 1048576).toFixed(2)}MB`);
 async function storageHtml() {
@@ -2023,7 +2432,7 @@ async function storageHtml() {
   const sizes = list.map((p) => ({ p, b: bytesOf(p) })).sort((a, b) => b.b - a.b);
   const vault = sizes.reduce((a, x) => a + x.b, 0) + bytesOf(list.map((p) => p.id));
   const injs = Object.values(inject || {}), injB = bytesOf(inject || {}), setB = bytesOf(rest);
-  const links = Object.keys(settings.links || {}).length, stale = (await staleLinks()).length;
+  const links = Object.keys(settings.links || {}).length, stale = (await staleLinks()).length + staleOriginalMods().length;
   const avg = list.length ? Math.round((vault - bytesOf(list.map((p) => p.id))) / list.length) : 0;
   const big = sizes.slice(0, 3).map(({ p, b }) => `<li>${esc(personaName(p))}${p.label ? ' · ' + esc(p.label) : ''} <span class="hint">${fmtBytes(b)}</span></li>`).join('');
   const total = vault + injB + setB;
@@ -2063,6 +2472,11 @@ function bind() {
     const full = settings.winSize === 'full', label = full ? '창으로 줄이기' : '전체 화면으로';
     el.innerHTML = icon(full ? 'shrink' : 'expand'); el.title = label; el.setAttribute('aria-label', label);
     await saveSettings();
+  }));
+  on('#theme', () => act(async () => {
+    const choices = Object.keys(themeLabels);
+    settings.theme = choices[(choices.indexOf(settings.theme || 'auto') + 1) % choices.length];
+    showTheme(); await saveSettings();
   }));
   on('#opensettings', () => openSettings());
   on('#openquick', () => act(() => openQuick()));
@@ -2254,9 +2668,9 @@ function bind() {
   on('[data-load]', (el) => act(async () => { await loadDraft(ui.profiles.find((p) => p.id === el.dataset.load)); await render(); }));
   on('[data-export]', (el) => act(async () => {
     const name = el.dataset.export, list = name ? ui.profiles.filter((p) => personaName(p) === name) : ui.profiles;
-    if (!list.length) return;
+    if (!list.length && (name || !Object.keys(settings.personaMods || {}).length)) return;
     await exportProfiles(list, name);
-    toast(`${name ? `「${name}」 ` : ''}판 ${list.length}개를 파일로 내보냈습니다.`);
+    toast(`${name ? `「${name}」 ` : ''}파일 백업을 저장했습니다.`);
     if (!name) await render();
   }));
   on('[data-compare]', (el) => openCompare(el.dataset.compare));
@@ -2267,7 +2681,7 @@ function bind() {
     setBusy('가져오는 중…');
     let st; try { st = await importProfiles(await f.text()); } finally { setBusy(''); }
     ui.profiles = await readProfiles(); await render();
-    toast(`가져왔습니다 · 새 판 ${st.added}${st.copies ? ` · 다른 내용이라 따로 둔 판 ${st.copies}` : ''}${st.same ? ` · 이미 있는 판 ${st.same}` : ''}`);
+    toast(`가져왔습니다 · 새 판 ${st.added}${st.copies ? ` · 다른 내용이라 따로 둔 판 ${st.copies}` : ''}${st.same ? ` · 이미 있는 판 ${st.same}` : ''}${st.originals ? ` · 원본 모듈 복원 ${st.originals}` : ''}${st.skippedOriginals ? ` · 원본 없음 또는 기존 설정 유지 ${st.skippedOriginals}` : ''}`);
   });
   on('[data-del]', (el) => act(async () => {
     const p = ui.profiles.find((x) => x.id === el.dataset.del);
@@ -2277,7 +2691,42 @@ function bind() {
     await deleteProfile(p.id); ui.profiles = await readProfiles(); await render(); toast(`「${title}」을(를) 보관함에서 삭제했습니다.`);
   }));
   // persona list
-  if ($('pq')) $('pq').oninput = (e) => { const q = e.target.value.trim().toLowerCase(); document.querySelectorAll('.list .item[data-q]').forEach((it) => (it.hidden = Boolean(q) && !it.dataset.q.includes(q))); };
+  const originRows = ui.personas;
+  const originId = async (el) => {
+    const index = +el.closest('[data-pindex]').dataset.pindex, p = originRows[index];
+    return p.id || await ensureOriginalId(index, p);
+  };
+  if ($('pq')) {
+    const filter = () => {
+      ui.originQuery = $('pq').value;
+      const q = ui.originQuery.trim().toLowerCase();
+      document.querySelectorAll('[data-pindex]').forEach((row) => {
+        const p = ui.personas[+row.dataset.pindex];
+        row.hidden = !!q && ![p.name, p.personaPrompt].some((x) => String(x || '').toLowerCase().includes(q));
+      });
+    };
+    $('pq').oninput = filter;
+    filter();
+  }
+  on('[data-pbind]', (el) => act(async () => {
+    await bindOriginal(await originId(el));
+    await chatState(); await render();
+    toast('이 채팅에 페르소나를 연결했습니다.');
+  }));
+  on('[data-pmods]', (el) => {
+    const key = el.dataset.pmods || +el.closest('[data-pindex]').dataset.pindex;
+    ui.expandedPersona = ui.expandedPersona === key ? null : key;
+    document.querySelectorAll('[data-pmods]').forEach((b) => {
+      const open = (b.dataset.pmods || +b.closest('[data-pindex]').dataset.pindex) === ui.expandedPersona;
+      b.setAttribute('aria-expanded', String(open));
+      document.getElementById(b.getAttribute('aria-controls')).hidden = !open;
+    });
+  });
+  on('[data-pmodedit]', (el) => act(async () => {
+    const id = await originId(el);
+    ui.expandedPersona = id;
+    await openModulePicker(id);
+  }));
   on('[data-pload]', (el) => act(async () => { await loadFromPersona(+el.dataset.pload); }));
   on('[data-pimport]', (el) => act(async () => { const p = ui.personas[+el.dataset.pimport]; await importPersona(+el.dataset.pimport); await render(); toast(`「${p.name}」을(를) 보관함에 저장했습니다.`); }));
   on('#importall', (el) => act(async () => {
@@ -2289,7 +2738,10 @@ function bind() {
   }));
   // apply tab
   on('[data-undef]', (el) => act(async () => { delete (settings.botDefaults || {})[el.dataset.undef]; await saveSettings(); await render(); toast('봇 기본 페르소나를 해제했습니다.'); }));
-  on('[data-unject]', (el) => act(async () => { delete settings.inject[el.dataset.unject]; await saveSettings(); await render(); toast('설명 주입을 해제했습니다.'); }));
+  on('[data-unject]', (el) => act(async () => {
+    delete settings.inject[el.dataset.unject]; await saveSettings(); await syncCurrentModules();
+    await render(); toast('설명 주입을 해제했습니다.');
+  }));
 }
 
 function bindEditor($, on) {
@@ -2395,25 +2847,31 @@ async function profileFromPersona(i) {
 }
 async function importPersona(i) {
   const p = ui.personas[i];
-  if (!p.id) { p.id = uid(); await dbWrite(() => Risuai.setDatabase({ personas: ui.personas })); }
+  // A legacy, globally selected row can be copied to the vault without modifying the original.
+  const id = p.id || (i === ui.selectedPersona ? '' : await ensureOriginalId(i, p));
   const { prof, source } = await profileFromPersona(i);
   if (source) prof.extra = [clean(prof.extra), source].filter(Boolean).join('\n\n');
   if (!prof.label) prof.label = `원본 #${i + 1}`; // Risu list position, so same-name originals stay distinguishable
-  prof.personaId = p.id;
+  prof.personaId = id;
   await saveProfile(prof);
-  settings.links[p.id] = prof.id; await saveSettings();
+  if (id) {
+    settings.links[id] = prof.id;
+    settings.published ||= {};
+    if (!Object.hasOwn(settings.published, id)) settings.published[id] = null;
+    await saveSettings();
+  }
 }
 // Saves a vault profile to its Risu persona (updates the linked one unless it is the global slot) and binds this chat.
 async function publishAndBind(prof) {
   await readPersonas();
   const target = prof.personaId && ui.personas.find((x) => x.id === prof.personaId);
   // unchanged copy of its persona (e.g. the global slot): bind as is, never duplicate
-  if (target && target.personaPrompt === composePersona(prof) && target.name === personaName(prof) && (target.icon || '') === (prof.icon || target.icon || '')) { await bindChat(target.id, prof.modules); return target; }
+  if (target && target.personaPrompt === composePersona(prof) && target.name === personaName(prof) && (target.icon || '') === (prof.icon || target.icon || '')) { await bindChat(target.id, prof.modules, 'vault', prof.id); return target; }
   const update = Boolean(target) && ui.personas.indexOf(target) !== ui.selectedPersona;
   if (!update) prof.personaId = '';
   const entry = await savePersona(prof, { overwrite: update });
   await saveProfile(prof);
-  await bindChat(entry.id, prof.modules);
+  await bindChat(entry.id, prof.modules, 'vault', prof.id);
   return entry;
 }
 async function loadFromPersona(i) {
@@ -2427,7 +2885,11 @@ async function loadFromPersona(i) {
   toast(`「${ui.personas[i].name}」 불러옴 · ${how}${global ? ' · 전역 페르소나라 적용 시 새로 저장됩니다' : ''}`);
 }
 async function openForge(opts = {}) {
-  await loadSettings();
+  await matchHostColorScheme();
+  await dbWrite(async () => {
+    if (ownershipSaveNeeded) { await saveSettings(); ownershipSaveNeeded = false; }
+    await loadSettings();
+  });
   if (!openForge.esc) {
     openForge.esc = true;
     document.addEventListener('keydown', (e) => {
@@ -2440,7 +2902,10 @@ async function openForge(opts = {}) {
   if (!ui.draft) await loadDraft(BLANK);
   await readPersonas().then(() => pruneLinks()).catch(() => {});
   ui.profiles = await readProfiles();
+  let syncError;
+  try { await syncOnOpen(); } catch (e) { syncError = e; }
   await render();
+  if (syncError) toast(syncError.message || String(syncError), true);
   await Risuai.showContainer('fullscreen');
   if (opts.quick) await openQuick().catch((e) => toast(e?.message || String(e), true));
 }
@@ -2449,26 +2914,43 @@ async function openQuick() {
   const cs = await chatState();
   if (!cs) { toast('열린 채팅이 없습니다. 편집기를 쓸 수 있습니다.'); return; }
   const profiles = await readProfiles();
-  if (!profiles.length) { toast('보관함이 비었습니다. 편집기에서 만들거나 「원본」 탭에서 가져오세요.', true); return; }
+  const personas = ui.personas.slice();
   const groups = new Map();
   for (const p of profiles) { const k = personaName(p); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); }
-  const row = (p) => { const on = p.personaId && p.personaId === ui.boundId; return `<div class="item"${on ? ' style="background:var(--accent-bg);border-radius:10px"' : ''}><div class="ava" data-img="${esc(p.icon)}">👤</div><div class="meta"><b>${esc(p.label || '기본판')}</b><small>${esc([TPL.sets[p.tplSet]?.label, p.job].filter(Boolean).join(' · ') || '—')}</small></div><div class="acts"><button type="button" class="btn sm ${on ? '' : 'pri'}" data-qv="${p.id}" ${on ? 'disabled' : ''}>${on ? '사용 중' : '적용'}</button></div></div>`; };
-  openSheet(`<h3>이 채팅 페르소나</h3><div class="hint">${esc(cs.where)} · 지금: ${cs.boundName ? esc(cs.boundName) : '전역 페르소나'}</div>
-  <input type="search" id="qq" placeholder="검색" style="margin:12px 0 4px">
-  <div id="ql">${[...groups.entries()].map(([name, ps]) => `<div class="vgroup" data-name="${esc(name.toLowerCase())}"><h3>${esc(name)} <span class="hint">${ps.length}판</span></h3><div class="list">${ps.map(row).join('')}</div></div>`).join('')}</div>
-  <div class="foot">${cs.boundName ? '<button type="button" class="btn" id="qunbind">연결 해제</button>' : ''}<button type="button" class="btn" id="qedit">편집기</button><button type="button" class="btn" id="qclose">닫기</button></div>`, async (w) => {
-    const done = async (msg) => { closeSheet(); toast(msg); await render(); setTimeout(() => closeForge(), 700); };
-    w.querySelector('#qq').oninput = (e) => { const q = e.target.value.trim().toLowerCase(); w.querySelectorAll('#ql .vgroup').forEach((g) => (g.hidden = q && !g.textContent.toLowerCase().includes(q))); };
-    w.querySelectorAll('[data-qv]').forEach((b) => (b.onclick = () => act(async () => {
-      b.disabled = true;
-      const prof = profiles.find((x) => x.id === b.dataset.qv);
-      const entry = await publishAndBind(prof);
-      await done(`「${entry.name}${prof.label ? ' · ' + prof.label : ''}」을(를) 이 채팅에 적용했습니다.`);
-    })));
-    if (w.querySelector('#qunbind')) w.querySelector('#qunbind').onclick = () => act(async () => { await bindChat(''); await done('연결을 해제했습니다. 전역 페르소나를 씁니다.'); });
+  const avatar = (p) => `<span class="ava" data-list-img="${esc(p.icon)}">${icon('user')}</span>`;
+  const version = (p) => {
+    const bound = p.personaId && p.personaId === ui.boundId;
+    return `<button type="button" class="quick-pick" data-qv="${esc(p.id)}" ${bound ? 'disabled' : ''}>${avatar(p)}<span class="quick-name"><b>${esc(p.label || '기본판')}</b><small>${esc([TPL.sets[p.tplSet]?.label, p.job, '모듈 ' + (p.modules || []).length + '개'].filter(Boolean).join(' · '))}</small></span><span class="pick-end">${bound ? '사용 중' : '적용 ›'}</span></button>`;
+  };
+  const original = (p, i) => {
+    const noId = !p.id && i === ui.selectedPersona;
+    return `<button type="button" class="quick-pick" data-qp="${esc(p.id)}" data-index="${i}" ${noId ? 'disabled' : ''}>${avatar(p)}<span class="quick-name"><b>${esc(p.name || '(이름 없음)')}</b><small>${noId ? '리스에서 이 원본을 채팅에 한 번 연결해 주세요.' : [p.id && p.id === ui.boundId ? '이 채팅에 연결됨' : '', i === ui.selectedPersona ? '전역 사용' : '', '모듈 ' + originalMods(p.id).length + '개'].filter(Boolean).join(' · ')}</small></span>${noId ? '' : '<span class="pick-end">연결 ›</span>'}</button>`;
+  };
+  openSheet(`<div class="quick-head"><small>${esc(cs.where)}</small><h3>빠른 전환</h3><p>선택하면 이 채팅에만 연결됩니다. 전역 선택은 유지됩니다.</p><input type="search" id="qq" aria-label="페르소나 검색" placeholder="이름·판 검색"></div>
+  <div id="ql" class="quick-grid"><section><h4>보관함 <small>${profiles.length}판</small></h4>${[...groups].map(([name, ps]) => `<div class="quick-group" data-qgroup><h5>${esc(name)}</h5>${ps.map(version).join('')}</div>`).join('') || '<p class="hint">저장한 판이 없습니다.</p>'}</section>
+  <section><h4>리스 페르소나 <small>${personas.length}개</small></h4>${personas.map(original).join('') || '<p class="hint">원본 페르소나가 없습니다.</p>'}</section></div>
+  <div class="foot">${ui.boundId ? '<button type="button" class="btn" id="qunbind">연결 해제</button>' : ''}<button type="button" class="btn" id="qedit">공방으로</button><button type="button" class="btn" id="qclose">닫기</button></div>`, (w) => {
+    w.classList.add('quick-wrap');
+    const done = () => closeForge();
+    w.querySelector('#qq').oninput = (e) => {
+      const q = e.target.value.trim().toLowerCase();
+      w.querySelectorAll('[data-qgroup],[data-qp]').forEach((el) => { el.hidden = !el.textContent.toLowerCase().includes(q); });
+    };
+    const select = async (operation) => {
+      if (w.dataset.selecting) return;
+      w.dataset.selecting = '1';
+      try { await operation(); done(); } finally { delete w.dataset.selecting; }
+    };
+    w.querySelectorAll('[data-qv]').forEach((b) => (b.onclick = () => act(() => select(() => publishAndBind(profiles.find((x) => x.id === b.dataset.qv))))));
+    w.querySelectorAll('[data-qp]').forEach((b) => (b.onclick = () => act(() => select(async () => {
+      const i = +b.dataset.index;
+      await bindOriginal(b.dataset.qp || await ensureOriginalId(i, personas[i]));
+    }))));
+    const unbind = w.querySelector('#qunbind');
+    if (unbind) unbind.onclick = () => act(() => select(() => bindChat('')));
     w.querySelector('#qedit').onclick = closeSheet;
-    w.querySelector('#qclose').onclick = () => closeForge();
-    for (const el of w.querySelectorAll('[data-img]')) { const url = await imageUrl(el.dataset.img); if (url) { el.style.backgroundImage = `url('${url}')`; el.textContent = ''; } }
+    w.querySelector('#qclose').onclick = closeForge;
+    loadListAvatars(w);
   });
 }
 
@@ -2476,6 +2958,8 @@ async function openQuick() {
 if (typeof Risuai !== 'undefined') (async () => {
   await loadSettings();
   try { await Risuai.addRisuReplacer('beforeRequest', beforeRequest); } catch (e) {}
+  try { await Risuai.addRisuScriptHandler('input', editInput); } catch (e) { console.warn('[persona_forge] 입력 핸들러를 등록하지 못했습니다.', e); }
+  try { await Risuai.onUnload(unloadModuleHooks); } catch {}
   await Risuai.registerSetting(`페르소나 공방 v${RELEASE_VERSION}`, openForge, '👤', 'html', 'persona-forge-settings');
   try { await Risuai.registerButton({ name: '페르소나 공방', icon: '👤', iconType: 'html', location: 'chat', id: 'persona-forge-chat' }, () => { openForge(); }); } catch (e) {}
   try { await qmInstall(); } catch (e) {}
@@ -2483,4 +2967,4 @@ if (typeof Risuai !== 'undefined') (async () => {
 
 // handle for headless checks (own iframe only)
 globalThis.__personaForge = { openForge, beforeRequest, qm, loadThumbs, parseJsonLoose, auxJson, composePersona, parsePersona, estTokens, importProfiles, saveProfile, deleteProfile, readProfiles, saveSettings, pruneLinks, get dbQueue() { return dbQueue; } };
-if (typeof module !== 'undefined') module.exports = { composePersona, parsePersona, LABELS, TPL, beforeRequest, currentChatKey, BLANK, OPT, setChatModules, _set: (s) => (settings = s) };
+if (typeof module !== 'undefined') module.exports = { composePersona, parsePersona, LABELS, TPL, beforeRequest, currentChatKey, BLANK, OPT, planEnabledModules, _set: (s) => (settings = s) };

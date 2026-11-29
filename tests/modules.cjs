@@ -1,19 +1,17 @@
-// 1.0.2 linked modules: chat.modules gets the applied version's modules; switching/unbinding removes only the forge's own.
+// Plan global module ownership without modifying either the previous snapshot or manual selections.
 const assert = require('assert');
 const pf = require('../persona-forge.plugin.js');
-const settings = { inject: {}, links: {} }; pf._set(settings);
 let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
-const cur = { ci: 0, chi: 0, chat: { id: 'c1', modules: ['user-own'] } };
-pf.setChatModules(cur, [{ id: 'rean', name: '린' }]);
-ok(cur.chat.modules.join() === 'user-own,rean', 'added');
-ok(settings.chatMods.c1.join() === 'rean', 'remembered');
-pf.setChatModules(cur, [{ id: 'other' }]);
-ok(cur.chat.modules.join() === 'user-own,other', 'switch removes ours only');
-pf.setChatModules(cur, []);
-ok(cur.chat.modules.join() === 'user-own' && !settings.chatMods.c1, 'unbind clears');
-const cur2 = { ci: 0, chi: 1, chat: { id: 'c2', modules: ['rean'] } };   // user switched it on by hand before
-pf.setChatModules(cur2, [{ id: 'rean' }]); pf.setChatModules(cur2, []);
-ok(cur2.chat.modules.join() === 'rean', 'hand-enabled module survives');
+const initial = ['user-own'];
+const first = pf.planEnabledModules(initial, [], [{ id: 'rean', name: '린' }, { id: 'rean' }]);
+ok(first.list.join() === 'user-own,rean' && initial.join() === 'user-own', 'adds each module once to the next snapshot');
+ok(first.ours.join() === 'rean', 'only newly enabled ids are owned');
+const switched = pf.planEnabledModules(first.list, first.ours, [{ id: 'other' }]);
+ok(switched.list.join() === 'user-own,other' && switched.ours.join() === 'other', 'switch removes only ours');
+const unchanged = pf.planEnabledModules(switched.list, switched.ours, [{ id: 'user-own' }, { id: 'other' }]);
+ok(!unchanged.changed && unchanged.ours.join() === 'other', 'matching manual module is not adopted');
+const cleared = pf.planEnabledModules(unchanged.list, unchanged.ours, []);
+ok(cleared.list.join() === 'user-own' && cleared.ours.length === 0, 'clear returns hand-enabled baseline');
 const p = { ...pf.BLANK, name: '린 슈바르처', nameOnly: true, look: 'long text', lang: 'ko' };
 ok(pf.composePersona(p).trim().split('\n').length === 1 && pf.composePersona(p).includes('린 슈바르처'), 'name-only sheet');
 console.log(JSON.stringify({ ok: true, checks: n }));
