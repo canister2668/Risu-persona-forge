@@ -86,6 +86,7 @@ function ok(v, label) { assert(v, label); checks.push(label); }
       ok(await page.locator('[data-revise="skills"]').count() === 1 && await page.locator('[data-gen="skills"]').count() === 1, `${width}: skills text mode has generate and revise`);
 
       await page.locator('.steps [data-step="basic"]').click();
+      await page.locator('.pf-menu:has(#wipeall) > summary').click();
       await page.locator('#wipeall').click();
       ok((await val('[data-f="job"]')) === 'Archivist', `${width}: wipe asks twice`);
       await page.locator('#wipeall').click();

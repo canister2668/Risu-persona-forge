@@ -93,6 +93,7 @@ async function setup(browser, width, { fetchFails = false } = {}) {
       await page.locator('#tovault').click();
       await page.waitForFunction(() => storage.get('persona_forge:ids').length === 2);
       await page.locator('[data-tab="vault"]').click();
+      await page.locator('summary[aria-label="Ari 그룹 더보기"]').click();
       await page.locator('[data-compare="Ari"]').click();
       await page.locator('#cmpout').waitFor();
       const diff = await page.locator('#cmpout').innerText();
@@ -100,7 +101,8 @@ async function setup(browser, width, { fetchFails = false } = {}) {
       await page.locator('#cmpx').click();
 
       // export -> wipe -> import
-      const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('h2.sec [data-export=""]').click()]);
+      await page.locator('summary[aria-label="백업·가져오기"]').click();
+      const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('[data-export=""]').click()]);
       const file = await dl.path(); const text = fs.readFileSync(file, 'utf8'); const data = JSON.parse(text);
       ok(data.format === 'persona_forge.backup' && data.profiles.length === 2, `${width}: backup file has both versions`);
       ok(await F(() => !!JSON.parse(JSON.stringify(window.storage.get('persona_forge:v1'))).lastBackupAt), `${width}: backup time remembered`);

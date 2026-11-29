@@ -1,8 +1,8 @@
 //@name persona_forge
 //@api 3.0
-//@version 1.0.3
+//@version 1.0.4
 //@update-url https://raw.githubusercontent.com/canister2668/Risu-persona-forge/main/persona-forge.plugin.js
-//@display-name 페르소나 공방 v1.0.3
+//@display-name 페르소나 공방 v1.0.4
 //@description 성별·시대·나이·종족 같은 토글과 보조 모델로 페르소나를 즉석에서 짜고, 보관함·파일 백업·페르소나 목록·채팅 연결·봇 기본 페르소나·이미지를 한곳에서 관리합니다.
 
 /*
@@ -24,7 +24,7 @@
  *  - API only, no core patches.
  */
 
-const RELEASE_VERSION = '1.0.3';
+const RELEASE_VERSION = '1.0.4';
 const UPDATE_BASE = 'https://raw.githubusercontent.com/canister2668/Risu-persona-forge/';
 const UPDATE_MANIFEST = UPDATE_BASE + 'main/update/latest.json';
 const newerVersion = (a, b) => { const aa = a.split('.').map(Number), bb = b.split('.').map(Number); for (let i=0;i<3;i++) { if (aa[i] !== bb[i]) return aa[i] > bb[i]; } return false; };
@@ -562,14 +562,15 @@ async function readPersonas() {
 function publishedProfileId(id) {
   return Object.hasOwn(settings.published || {}, id) ? settings.published[id] : settings.links?.[id];
 }
-function publishedModules(persona, profile) {
-  if (!profile || !persona) return [];
+function isPublishedProfile(persona, profile) {
+  if (!profile || !persona) return false;
   // Old links include ordinary imports. A matching published sheet lets older copies
   // inherit their version's modules. New imports and publications record provenance.
-  if (settings.published?.[persona.id] === profile.id ||
-      (profile.personaId === persona.id && composePersona({ ...BLANK, ...profile }) === persona.personaPrompt))
-    return profile.modules || [];
-  return [];
+  return settings.published?.[persona.id] === profile.id ||
+    (profile.personaId === persona.id && composePersona({ ...BLANK, ...profile }) === persona.personaPrompt);
+}
+function publishedModules(persona, profile) {
+  return isPublishedProfile(persona, profile) ? profile.modules || [] : [];
 }
 function originalMods(id) {
   if (Array.isArray(settings.personaMods?.[id])) return settings.personaMods[id];
@@ -1316,7 +1317,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid v
 .segc button:first-child{border-left:0}.segc button.on{background:var(--accent-bg);color:var(--text);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
 .btn{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:var(--surface);cursor:pointer;font-size:14px;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
 .btn:hover{border-color:var(--sub)}.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:700}
-.btn.ghost{background:none;border-color:transparent;color:var(--accent);min-height:32px;padding:0 8px;font-size:13px}.btn.ghost:hover{background:var(--accent-bg)}
+.btn.ghost{background:var(--surface);border-color:var(--line);color:var(--accent);min-height:36px;padding:0 8px;font-size:13px}.btn.ghost:hover{background:var(--accent-bg)}
 .btn.sm{min-height:36px;padding:0 12px;font-size:13px}.btn.danger{color:var(--danger)}.btn.danger:hover{background:var(--danger-bg);border-color:var(--danger)}
 .btn:disabled{opacity:.45;cursor:default}
 .who{display:flex;gap:16px;align-items:flex-start}
@@ -1466,10 +1467,21 @@ textarea{line-height:1.8;min-height:100px}textarea.tall{min-height:180px}
 .live-label::before{content:'';width:5px;height:5px;border-radius:50%;background:var(--ok)}
 .sheet-card pre{padding:22px 20px;background:var(--accent-bg);color:var(--text);font:13px/1.85 system-ui,-apple-system,'Noto Sans KR',sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;max-height:52dvh;overflow:auto}
 .sheet-foot{display:flex;justify-content:space-between;gap:8px;padding:12px 20px;border-top:1px solid var(--line);color:var(--sub);font-size:10px;background:var(--input)}
-.side #chatstate{border-color:transparent;padding:18px 6px}.side #chatstate .field{border-top:1px solid var(--line2);padding-top:12px;margin-top:14px}
-.side #chatstate .lab{font-size:11px}.side #chatstate b{font-size:13px;font-weight:500}
+.cols.preview-only{grid-template-columns:minmax(0,1fr)}
 #preview{font-size:13px;line-height:1.9;padding:18px;border-radius:10px;background:var(--input);border:1px solid var(--line2)}
 .list .item{padding:16px 2px}.list .ava{color:var(--accent);background-color:var(--accent-bg)}
+.vault-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.vault-heading h2.sec,.vault-heading h3{margin:0;display:block;min-width:0;overflow-wrap:anywhere}
+.vault-heading small{margin-left:4px;font:400 12px/1.4 var(--sans,system-ui);color:var(--sub);white-space:nowrap}
+.vault-card .vault-hint{margin:5px 0 12px}
+.vault-card .vgroup{margin-top:17px}
+.vgroup .vault-heading{padding-bottom:5px;border-bottom:1px solid var(--line)}
+.vault-card .vault-row{padding:11px 0;gap:8px 12px}
+.vault-row .ava{overflow:hidden}
+.vault-row .badges{margin:4px 0;gap:4px}
+.vault-row .badge{font-size:11px;line-height:16px;padding:0 6px}
+.vault-row .acts{align-items:center}
+@media(max-width:599px){.vault-card .vault-row{grid-template-columns:42px minmax(0,1fr);gap:6px 10px}.vault-row .ava{width:42px;height:48px}.vault-row .acts{grid-column:2/-1;justify-content:flex-start}}
 .vgroup{margin-top:24px}.vgroup>h3{font-size:15px;padding-bottom:8px;border-bottom:1px solid var(--line2)}
 .empty{padding:48px 16px;border:1px dashed var(--line);border-radius:10px;margin-top:20px;line-height:2}
 .bar{background:var(--surface);padding:14px 28px calc(14px + env(safe-area-inset-bottom))}
@@ -1480,14 +1492,14 @@ textarea{line-height:1.8;min-height:100px}textarea.tall{min-height:180px}
 .toast{background:var(--surface);border-color:var(--line)}.slot{background:var(--surface);border-color:var(--line2)}
 @media(min-width:1024px){.cols{grid-template-columns:minmax(0,1fr) 320px}.side{max-height:calc(100dvh - 240px);scrollbar-width:thin}.main{min-width:0}}
 @media(min-width:1400px){.cols{grid-template-columns:minmax(0,1fr) 350px}}
-@media(max-width:1023px){.side{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:start}.side .card{margin:0}.sheet-card pre{max-height:320px}}
+@media(max-width:1023px){.side .card{margin:0}.sheet-card pre{max-height:320px}}
 @media(max-width:767px){
  .top{padding:12px 16px 10px;flex-wrap:wrap;gap:4px}.brand{flex-basis:calc(100% - 150px);order:0;gap:10px}.brand h1{font-size:18px}.brand small{font-size:9px}.brandmark{width:36px;height:36px}
 }
 @media(max-width:599px){
  .tabs{padding:0 16px;gap:0;display:grid;grid-template-columns:repeat(4,1fr)}.tabs button{gap:5px;font-size:12px;height:48px}.tabs .ico{width:14px;height:14px}
  .body{padding:18px 16px 24px}.cols{gap:16px}.card{padding:18px 16px;border-radius:12px;margin-bottom:16px}
- .idc .who{gap:12px}.idc .ava{width:62px;height:78px}.identity-fields{grid-template-columns:minmax(0,1fr);gap:8px}.identity-fields .inputlabel>span{display:none}
+ .idc .who{gap:12px}.idc .ava{width:62px;height:78px}.identity-fields{grid-template-columns:minmax(0,1fr);gap:8px}
  .identity-options{gap:8px;margin-top:14px}.identity-options select{font-size:14px}.identity-options .segc button{font-size:13px;padding:3px 4px}
  .idc .badges{margin-top:12px}.idc .btn.ghost{font-size:12px}.workspace-heading{margin-top:22px}.workspace-heading span{font-size:10px}
  .steps{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding-bottom:16px}.steps button{flex-direction:row;min-height:44px;gap:6px;padding:7px;font-size:13px}
@@ -1497,7 +1509,7 @@ textarea{line-height:1.8;min-height:100px}textarea.tall{min-height:180px}
  .genbar{padding:10px}.genbar>.row{flex-wrap:wrap}.genbar>.row>.btn{flex:1}.genbar>.row>.segc{flex:1 1 100%}.genbar>.row>.row{flex:1 1 100%}.genbar>.row>.row>.btn{flex:1}.genbar .segc button{padding:2px 6px}.genbar .btn{font-size:12px}
  .bar{padding:10px 16px calc(10px + env(safe-area-inset-bottom))}.bar .in{gap:7px;flex-wrap:wrap}.bar .bar-note{display:none}.bar #busy:not([hidden]){flex-basis:100%;font-size:12px}
  .bar .btn{padding:0 10px;font-size:13px;min-height:48px}.bar #toapply{padding:0 10px}.bar #applymore{width:44px}.bar .btn .ico{width:16px;height:16px}
- .side{display:block}.side .sheet-card{margin-bottom:16px}.side #chatstate{padding:16px 2px}.sheet-card pre{max-height:240px}
+ .side .sheet-card{margin-bottom:16px}.sheet-card pre{max-height:240px}
  .sheet{border-radius:18px 18px 0 0;max-height:90dvh;padding:22px 16px calc(22px + env(safe-area-inset-bottom))}.sheet .foot{flex-wrap:wrap}
  .sheet .opt .sub{margin-left:0}.list .acts .btn{min-height:44px}.menu{left:16px;top:130px}
 }
@@ -1524,8 +1536,23 @@ html[data-win=window] .app{position:fixed;inset:0;margin:auto;width:min(1180px,c
 html[data-win=window] .side{max-height:calc(min(900px,100dvh - 128px) - 240px)}
 @media(max-width:767px){html[data-win=window] .app{inset:64px 6px 12px;width:auto;height:auto;border-radius:14px}html[data-win=window] .side{max-height:none}}
 /* Direction A: a paper surface, ink-green actions and system serif headings. */
-.app{background:var(--bg)}
-.header-actions{display:flex;gap:4px}.top{background:var(--surface);padding-block:12px;border-bottom:1px solid var(--line2)}
+.app{background:var(--bg);grid-template-columns:minmax(0,1fr)}
+.header-actions{display:flex;gap:4px}
+.top .ibtn{border:1px solid var(--line2)}
+#openquick{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:650;white-space:nowrap}
+#header-menu{display:none}
+.pf-menu{position:relative;display:inline-block;flex:none;vertical-align:middle}
+.pf-menu summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:36px;min-height:36px;padding:0 8px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--sub);font:500 13px/1.3 system-ui,sans-serif}
+.pf-menu summary::-webkit-details-marker{display:none}
+.pf-menu summary:hover,.pf-menu[open]>summary{background:var(--accent-bg);color:var(--accent)}
+.pf-menu summary:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.pf-menu-list{position:absolute;top:calc(100% + 4px);right:0;z-index:24;min-width:max-content;max-width:90vw;padding:5px;border:1px solid var(--line);border-radius:10px;background:var(--surface);box-shadow:0 5px 16px #0003;font:400 14px/1.4 system-ui,sans-serif}
+.pf-menu.up .pf-menu-list{bottom:calc(100% + 4px);top:auto}
+.pf-menu-list :is(button,label){display:flex;width:100%;align-items:center;justify-content:flex-start;gap:8px;min-height:38px;padding:0 12px;border:0;border-radius:5px;background:transparent;color:var(--text);cursor:pointer}
+.pf-menu-list :is(button,label):hover{background:var(--accent-bg)}
+.pf-menu-list .danger{color:var(--danger)}
+.pf-menu-list button:disabled{opacity:.5}
+.top{background:var(--surface);padding-block:12px;border-bottom:1px solid var(--line2)}
 .top h1,.page-heading h2,.status-heading,.status-persona strong,.sheet h3,.sec,.quick-grid h4{font-family:ui-serif,'AppleMyungjo','Batang',serif}
 .tabs{padding-block:7px;gap:4px}
 .tabs button{border:0;border-radius:6px;height:36px;padding:0 14px;margin:0}
@@ -1539,7 +1566,8 @@ html[data-win=window] .side{max-height:calc(min(900px,100dvh - 128px) - 240px)}
 .origin-list{margin-top:12px;background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:0 14px}
 .origin-list .item{grid-template-columns:38px minmax(0,1fr) auto;gap:8px 12px;padding:9px 0}
 .origin-list .ava,.quick-pick .ava{background-color:var(--accent-bg);color:var(--accent);border:0;border-radius:6px;width:38px;height:44px;overflow:hidden;cursor:default}
-.ava img{width:100%;height:100%;object-fit:cover}
+.ava img{width:100%;height:100%;object-fit:cover;object-position:center 15%}
+.who .ava{background-position:center 15%}
 .origin-list .meta b{white-space:normal;overflow-wrap:anywhere}
 .origin-row .badges{margin:2px 0 0;gap:5px;line-height:1.2}
 .origin-row .badge{padding:0 5px;border-radius:3px}.mod-count{font-size:12px;color:var(--sub)}
@@ -1547,14 +1575,13 @@ html[data-win=window] .side{max-height:calc(min(900px,100dvh - 128px) - 240px)}
 .origin-mods{grid-column:2/-1;display:flex;align-items:center;justify-content:space-between;gap:10px;border-left:2px solid var(--accent);background:var(--accent-bg);padding:6px 10px;overflow-wrap:anywhere}
 .status-page{max-width:1020px;margin:0 auto}
 .status-where,.quick-head>small{font:500 12px/1.6 system-ui,sans-serif;color:var(--sub);margin:0 0 4px}
-.status-persona{margin:12px 0;background:var(--accent-bg);padding:12px 16px;border-left:3px solid var(--accent);border-radius:4px;display:flex;gap:12px;align-items:center;overflow-wrap:anywhere}
-.status-persona span{color:var(--accent);font-size:13px;flex:none}.status-persona strong{font-size:22px;line-height:1.4}
+.status-persona{margin:12px 0;background:var(--accent-bg);padding:12px 16px;border:1px solid var(--line2);border-radius:8px;display:flex;gap:12px;align-items:center;overflow-wrap:anywhere}
+.status-persona .ava{width:48px;height:56px;overflow:hidden;cursor:default;border-radius:6px;color:var(--accent)}
+.status-persona strong{display:block;font-size:22px;line-height:1.35}.status-persona small{color:var(--accent);font-weight:600}
 .status-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.status-grid section{min-width:0}
 .status-grid h3{margin:0 0 8px;font-size:15px}.status-grid p{margin:0;overflow-wrap:anywhere}
-.status-facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;margin:0}
-.status-facts dt{color:var(--sub)}.status-facts dd{margin:0;text-align:right;overflow-wrap:anywhere}
-.side .status-grid{display:block}.side .status-grid section+section{margin-top:12px}
-.side .status-heading{font-size:18px}.side .status-persona strong{font-size:17px}
+.status-facts{display:grid;grid-template-columns:4.5em minmax(0,1fr);gap:4px 10px;margin:0;align-items:baseline}
+.status-facts dt{color:var(--sub)}.status-facts dd{margin:0;display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;overflow-wrap:anywhere}
 .quick-wrap{background:transparent}
 body:has(.quick-wrap) .app{visibility:hidden}
 .quick-wrap .sheet{background:var(--bg);max-width:760px;display:flex;flex-direction:column;overflow:hidden;padding:0;}
@@ -1571,12 +1598,18 @@ body:has(.quick-wrap) .app{visibility:hidden}
 .quick-wrap .foot{margin:0;background:var(--surface);border-top:1px solid var(--line);padding-block:10px}
 #theme{white-space:nowrap;border:1px solid var(--line2)}
 @media(max-width:900px){.origin-list .item{grid-template-columns:38px minmax(0,1fr)}.origin-row .acts{grid-column:2/-1}}
-@media(max-width:767px){
- .top{display:grid;grid-template-columns:minmax(0,1fr) auto repeat(3,38px);gap:3px;padding:8px}
- .top .header-actions{grid-row:2;grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
- .header-actions .ibtn{border:1px solid var(--line2);background:var(--surface);width:100%}.top .brand h1{font-size:16px}.top .brandmark{display:none}
- .top>.ibtn.icon-only{width:38px;min-width:38px}
+@media(max-width:900px){
+ .top{display:flex;flex-wrap:nowrap;gap:3px;padding:7px}
+ .top .brand{flex:1 1 0;min-width:0}.top .brand h1{font-size:15px}.top .brandmark,.top .ver,.header-actions #new,.header-actions #loadpersona{display:none}
+ #header-menu{display:block}
+ .top .ibtn.icon-only,#header-menu summary{height:40px;min-height:40px;width:34px;min-width:34px;padding:0}
+ #openquick{height:40px;gap:4px;padding:0 7px;font-size:12px}
+ .pf-menu-list :is(button,label){min-height:44px}
+ .pf-menu summary{min-height:44px}
  .tabs{padding:5px 8px}.tabs button{height:42px;padding:0 5px}
+}
+@media(max-width:369px){
+ .top .optional-title,.top .quick-long{display:none}
 }
 @media(max-width:650px){
  .page-heading h2,.quick-head h3,.status-heading{font-size:22px}
@@ -1596,6 +1629,10 @@ const UI_ICONS = {
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',
   vault: '<path d="M4 8h16v12H4zM3 4h18v4H3zM9 12h6"/>',
   link: '<path d="m10 13 4-4M8 15l-2 2a3.5 3.5 0 0 0 5 5l4-4a3.5 3.5 0 0 0 0-5M16 9l2-2a3.5 3.5 0 0 0-5-5L9 6a3.5 3.5 0 0 0 0 5" transform="translate(0 -1)"/>',
+  more: '<g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></g>',
+  auto: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>',
+  light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+  dark: '<path d="M20 14a8.5 8.5 0 0 1-10-11 8.8 8.8 0 1 0 10 11z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   switch: '<path d="M4 7h16l-4-4M20 17H4l4 4"/>',
   load: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
@@ -1608,6 +1645,9 @@ const UI_ICONS = {
   check: '<path d="m5 12 4 4L19 6"/>',
 };
 const icon = (name) => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${UI_ICONS[name] || ''}</svg>`;
+function actionMenu(label, contents, caption = '', extraClass = '') {
+  return `<details class="pf-menu ${esc(extraClass)}" name="pf-actions"><summary title="${esc(label)}" aria-label="${esc(label)}">${esc(caption)}${icon('more')}</summary><div class="pf-menu-list">${contents}</div></details>`;
+}
 const snapshot = () => JSON.stringify({ ...ui.draft, updated: 0 });
 const isDirty = () => ui.clean !== snapshot();
 const segc = (key, value) => `<div class="segc" data-seg="${key}">${OPT[key].map(([v, l]) => `<button type="button" data-v="${v}" class="${value === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
@@ -1663,7 +1703,7 @@ function briefCard() {
   return `<details class="card canon-card" id="briefcard" ${ui.briefOpen ?? true ? 'open' : ''}><summary>${icon('spark')}<span class="summary-copy"><b>설명으로 AI 전체 생성</b><span class="hint">원하는 인물을 적으면 모든 항목을 채웁니다</span></span></summary><div class="canon-content">
  <textarea data-dir="brief" class="tall" placeholder="예: 몰락한 귀족 가문의 막내딸. 20대 초반, 은발에 차가운 인상이지만 속은 여림. 검술은 서툴고 대신 문장학과 고대어에 밝다.">${esc((ui.dir || {}).brief || '')}</textarea>
  <div class="genbar" style="margin-top:12px"><div class="row"><div class="segc sm" data-genlen>${[['short', '짧게'], ['medium', '중간'], ['long', '길게']].map(([v, l]) => `<button type="button" data-len="${v}" class="${(settings.genLen || 'medium') === v ? 'on' : ''}">${l}</button>`).join('')}</div>
-  <span class="row">${ui.splitUndo ? '<button type="button" class="btn ghost sm" data-undo>되돌리기</button>' : ''}<button type="button" class="btn sm danger" id="wipeall">전부 비우기</button><button type="button" class="btn pri sm" id="wholegen">✨ 전체 생성</button></span></div></div>
+  <span class="row">${ui.splitUndo ? '<button type="button" class="btn ghost sm" data-undo>되돌리기</button>' : ''}${actionMenu('초안 작업 더보기', '<button type="button" class="danger" id="wipeall">전부 비우기</button>')}<button type="button" class="btn pri sm" id="wholegen">✨ 전체 생성</button></span></div></div>
  <p class="hint" style="margin:10px 0 0">이미 채운 칸은 그대로 두고 빈 칸만 채웁니다. 처음부터 새로 만들려면 「전부 비우기」 뒤 설명을 적고 생성하세요. 이름은 설명에 있을 때만 넣습니다. 생성 뒤 각 단계의 「요청대로 고치기」로 항목마다 손볼 수 있습니다.</p>
 </div></details>`;
 }
@@ -1752,7 +1792,7 @@ function stepSkills(d) {
  <button type="button" class="chip big${d.noAbility ? ' on' : ''}" id="noability">무능력 (스킬 없음)</button>
  ${d.noAbility ? '<p class="hint" style="margin:10px 0 0">시트에 「Abilities and Skills: None」으로 들어갑니다.</p>' : `
  <div id="slots">${slots.map((s, i) => `<div class="slot" data-slot="${i}">
-  <div class="slothead"><b>스킬 ${i + 1}</b><span class="row"><button type="button" class="btn ghost tiny" data-slotgen="${i}">✨ AI 생성</button><button type="button" class="btn ghost tiny danger" data-slotdel="${i}">삭제</button></span></div>
+  <div class="slothead"><b>스킬 ${i + 1}</b><span class="row"><button type="button" class="btn ghost tiny" data-slotgen="${i}">✨ AI 생성</button>${actionMenu(`스킬 ${i + 1} 더보기`, `<button type="button" class="danger" data-slotdel="${i}">삭제</button>`)}</span></div>
   <div class="segc sm" data-slotcat="${i}">${SKILL_CATS.map(([v, l]) => `<button type="button" data-v="${v}" class="${s.cat === v ? 'on' : ''}">${l}</button>`).join('')}</div>
   <div class="cg"><div class="lab"><span>유형</span><button type="button" class="btn ghost tiny" data-tpledit="skill.${s.cat}" title="목록 편집">편집</button></div><div class="chips" data-slottype="${i}">${chipsOf(`skill.${s.cat}`, set).map((c) => `<button type="button" class="chip${s.type === c.id ? ' on' : ''}" data-chip="${esc(c.id)}"${c.note ? ` title="${esc(c.note)}"` : ''}>${esc(c.ko)}</button>`).join('')}</div></div>
   <div class="cg"><div class="lab">등급</div><div class="segc sm" data-slotgrade="${i}">${GRADES.map(([v, l, , m]) => `<button type="button" data-v="${v}" class="${s.grade === v ? 'on' : ''}" title="${m}">${l}</button>`).join('')}</div></div>
@@ -1771,7 +1811,7 @@ function stepPreview(d) {
 function editTab(d) {
   const step = ui.step || 'basic', i = STEPS.findIndex((s) => s[0] === step);
   const body = step === 'basic' ? stepBasic(d) : step === 'skills' ? stepSkills(d) : step === 'preview' ? stepPreview(d) : stepSection(d, step);
-  return `<div class="cols"><div class="main">
+  return `<div class="cols${step === 'preview' ? ' preview-only' : ''}"><div class="main">
 ${identityCard(d)}
 ${ui.source ? `<div class="card" style="border-color:#a7b8ff55"><h2 class="sec"><span>불러온 원문 <span class="hint">참고용 · 저장되지 않음</span></span></h2>
  <pre style="max-height:160px;overflow:auto;background:var(--input);border:1px solid var(--line);border-radius:8px;padding:10px">${esc(ui.source)}</pre>
@@ -1781,10 +1821,7 @@ ${ui.source ? `<div class="card" style="border-color:#a7b8ff55"><h2 class="sec">
 ${body}
 <div class="stepnav">${i > 0 ? `<button type="button" class="btn sm" data-step="${STEPS[i - 1][0]}">← ${STEPS[i - 1][1]}</button>` : '<span></span>'}${i < STEPS.length - 1 ? `<button type="button" class="btn sm" data-step="${STEPS[i + 1][0]}">${STEPS[i + 1][1]} →</button>` : ''}</div>
 </div>
-<aside class="side">
- ${step === 'preview' ? '' : `<div class="card sheet-card"><div class="sheet-heading"><span>시트 미리보기</span><span class="live-label">실시간 반영</span></div><pre id="preview2" class="mini">${esc(composePersona(d))}</pre><div class="sheet-foot"><span>입력한 내용이 시트로 정리됩니다</span><span id="sheetcount">${sheetSize(composePersona(d))}</span></div></div>`}
- <div class="card" id="chatstate"><h2 class="sec">현재 채팅</h2><div class="hint">불러오는 중…</div></div>
-</aside></div>`;
+${step === 'preview' ? '' : `<aside class="side"><div class="card sheet-card"><div class="sheet-heading"><span>시트 미리보기</span><span class="live-label">실시간 반영</span></div><pre id="preview2" class="mini">${esc(composePersona(d))}</pre><div class="sheet-foot"><span>입력한 내용이 시트로 정리됩니다</span><span id="sheetcount">${sheetSize(composePersona(d))}</span></div></div></aside>`}</div>`;
 }
 // ---------------------------------------------------------------- file backup
 // A backup file carries the versions and their images, so it restores on another device or Risu install.
@@ -1885,18 +1922,42 @@ function openCompare(name) {
     draw();
   });
 }
-function vaultTab() {
+// Prefer the exact version selected in this chat; several versions can share a Risu ID.
+function boundVaultVersion(cs, profiles) {
+  const persona = ui.boundId && ui.personas.find(p => p.id === ui.boundId);
+  if (!cs || !persona) return '';
+  const source = settings.chatModSource?.[cs.key];
+  if (source?.originalId === ui.boundId) return '';
+  if (source?.vaultId === ui.boundId && source.profileId) return source.profileId;
+  const pid = publishedProfileId(persona.id);
+  return pid && isPublishedProfile(persona, profiles.find(p => p.id === pid)) ? pid : '';
+}
+function vaultTab(cs) {
   const list = ui.profiles, groups = new Map();
   for (const p of list) { const k = personaName(p); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); }
-  const row = (p) => `<div class="item"><div class="ava" data-img="${esc(p.icon)}">👤</div>
-  <div class="meta"><b>${esc(p.label || '기본판')}</b><small>${esc([TPL.sets[p.tplSet]?.label, p.gender !== 'none' ? optLabel('gender', p.gender) : '', p.job].filter(Boolean).join(' · ') || '—')}${p.updated ? ' · ' + new Date(p.updated).toLocaleDateString() : ''} · ${fmtBytes(bytesOf(p))}</small></div>
-  <div class="acts"><button type="button" class="btn sm" data-load="${p.id}">편집</button><button type="button" class="btn sm danger" data-del="${p.id}">삭제</button></div></div>`;
+  const bound = boundVaultVersion(cs, list);
+  const row = (p) => {
+    const id = esc(p.id), label = p.label || '기본판';
+    const meta = [TPL.sets[p.tplSet]?.label, p.gender !== 'none' ? optLabel('gender', p.gender) : '', p.job,
+      p.updated && new Date(p.updated).toLocaleDateString(), fmtBytes(bytesOf(p))].filter(Boolean).join(' · ');
+    const remove = `<button type="button" class="btn sm danger" data-del="${id}">삭제</button>`;
+    return `<div class="item vault-row"><div class="ava" data-list-img="${esc(p.icon)}">${icon('user')}</div>
+      <div class="meta"><b>${esc(label)}</b><div class="badges">${bound === p.id ? '<span class="badge ok vault-bound">이 채팅에 연결됨</span>' : ''}<span class="badge">모듈 ${normalizeMods(p.modules || []).length}개</span></div><small>${esc(meta)}</small></div>
+      <div class="acts">${bound === p.id ? `<button type="button" class="btn sm" data-vbind="${id}" disabled>연결됨</button>` : `<button type="button" class="btn sm pri" data-vbind="${id}" data-chat="${esc(cs?.key)}" ${cs ? '' : 'disabled'}>이 채팅에 연결</button>`}<button type="button" class="btn sm" data-load="${id}">편집</button>${actionMenu(personaName(p) + ' · ' + label + ' 더보기', remove)}</div></div>`;
+  };
   const since = list.filter((p) => (p.updated || 0) > (settings.lastBackupAt || 0)).length;
-  const remind = list.length && since >= 5 ? `<div class="notice">${settings.lastBackupAt ? `마지막 파일 백업(${new Date(settings.lastBackupAt).toLocaleDateString()}) 뒤로 바뀐 판이 ${since}개 있습니다.` : `아직 파일로 백업하지 않았습니다(판 ${since}개).`} <button type="button" class="btn sm" data-export="">지금 백업</button></div>` : '';
-  return `<div class="card"><h2 class="sec"><span>보관함 <span class="hint">인물 ${groups.size} · 판 ${list.length}</span></span><span class="row"><button type="button" class="btn ghost" data-export="" ${list.length || Object.keys(settings.personaMods || {}).length ? '' : 'disabled'}>파일로 백업</button><label class="btn ghost">파일에서 가져오기<input type="file" id="importfile" accept=".json,application/json" hidden></label><button type="button" class="btn ghost" id="flushmod" title="「${STORE_NAME}」 모듈에 사본을 만듭니다. 큰 모듈이 많으면 몇 초 걸립니다.">모듈로 내보내기</button></span></h2>
- ${remind}
- <p class="hint" style="margin:0 0 8px">파일 백업에는 판과 이미지, 원본별 연결 모듈이 담깁니다. 연결 모듈은 같은 원본 ID에 복원하며, 이미 지정한 모듈은 유지합니다.</p>
- ${list.length ? [...groups.entries()].map(([name, ps]) => `<div class="vgroup"><h3><span>${esc(name)} <span class="hint">${ps.length}판</span></span><span class="row">${ps.length > 1 ? `<button type="button" class="btn ghost tiny" data-compare="${esc(name)}">판 비교</button>` : ''}<button type="button" class="btn ghost tiny" data-export="${esc(name)}">파일로</button></span></h3><div class="list">${ps.map(row).join('')}</div></div>`).join('') : '<div class="empty">아직 저장한 판이 없습니다.<br>편집 화면의 「보관함 저장」으로 쌓입니다.</div>'}</div>`;
+  const remind = since >= 5 ? `<p class="hint">${settings.lastBackupAt ? '마지막 백업 뒤로 바뀐 판' : '아직 백업하지 않은 판'} ${since}개</p>` : '';
+  const backup = `<button type="button" class="btn sm" data-export="" ${list.length || Object.keys(settings.personaMods || {}).length ? '' : 'disabled'}>파일로 백업</button>
+    <button type="button" class="btn sm" id="pickimport">파일에서 가져오기</button>
+    <button type="button" class="btn sm" id="flushmod">모듈로 내보내기</button>${remind}`;
+  const group = ([name, ps]) => {
+    const actions = `${ps.length > 1 ? `<button type="button" class="btn sm" data-compare="${esc(name)}">판 비교</button>` : ''}<button type="button" class="btn sm" data-export="${esc(name)}">파일로</button>`;
+    return `<section class="vgroup"><div class="vault-heading"><h3>${esc(name)} <small>${ps.length}판</small></h3>${actionMenu(name + ' 그룹 더보기', actions)}</div><div class="list">${ps.map(row).join('')}</div></section>`;
+  };
+  return `<div class="card vault-card"><div class="vault-heading"><h2 class="sec">보관함 <small>인물 ${groups.size} · 판 ${list.length}</small></h2>${actionMenu('백업·가져오기', backup, '백업·가져오기')}</div>
+    <input type="file" id="importfile" accept=".json,application/json" hidden>
+    <p class="hint vault-hint">파일 백업에는 판과 이미지, 원본별 연결 모듈이 담깁니다.</p>
+    ${list.length ? [...groups].map(group).join('') : '<div class="empty">아직 저장한 판이 없습니다.<br>편집 화면의 「보관함 저장」으로 쌓입니다.</div>'}</div>`;
 }
 function personaTab() {
   const linked = settings.links || {};
@@ -1909,7 +1970,7 @@ function personaTab() {
     const id = esc(p.id), noId = !p.id && i === ui.selectedPersona, disabled = noId ? 'disabled' : '';
     return `<div class="item origin-row" data-pindex="${i}"><div class="ava" data-list-img="${esc(p.icon)}">${icon('user')}</div>
  <div class="meta"><b>${esc(p.name || '(이름 없음)')}</b><div class="badges">${badges}<span class="mod-count">모듈 ${mods.length}개</span></div>${noId ? '<small>리스에서 이 원본을 채팅에 한 번 연결해 주세요.</small>' : ''}</div>
- <div class="acts"><button type="button" class="btn sm pri" data-pbind="${id}" ${disabled}>이 채팅에 연결</button><button type="button" class="btn sm" data-pmods="${id}" aria-expanded="${expanded}" aria-controls="pmod-${i}" ${disabled}>🧩 모듈</button><button type="button" class="btn ghost" data-pload="${i}">편집기로</button><button type="button" class="btn ghost" data-pimport="${i}">${linked[p.id] ? '다시 저장' : '보관함에 저장'}</button></div>
+ <div class="acts">${p.id && p.id === ui.boundId ? '<button type="button" class="btn sm" disabled>연결됨</button>' : `<button type="button" class="btn sm pri" data-pbind="${id}" ${disabled}>이 채팅에 연결</button>`}<button type="button" class="btn sm" data-pmods="${id}" aria-expanded="${expanded}" aria-controls="pmod-${i}" ${disabled}>🧩 모듈</button><button type="button" class="btn ghost" data-pload="${i}">편집기로</button><button type="button" class="btn ghost" data-pimport="${i}">${linked[p.id] ? '다시 저장' : '보관함에 저장'}</button></div>
  <div id="pmod-${i}" class="origin-mods" ${expanded ? '' : 'hidden'}><span>${mods.length ? mods.map((m) => esc(m.name)).join(' · ') : '연결 모듈 없음'}</span><button type="button" class="btn sm" data-pmodedit="${id}">모듈 편집</button></div></div>`;
   }).join('') : '<div class="empty">원본 페르소나가 없습니다.</div>'}</div></section>`;
 }
@@ -1923,11 +1984,13 @@ function chatStateHtml(cs) {
   const defaultActive = !ui.boundId && defName;
   const how = inj ? '설명 주입' : cs.boundName ? '연결' : defaultActive ? '봇 기본' : '전역';
   const name = inj || cs.boundName || defaultActive || globalName;
+  const portrait = inj ? (cs.inject.icon ?? ui.profiles.find(p => p.id === cs.inject.pid)?.icon)
+    : cs.boundName ? cs.boundIcon : defaultActive ? def.icon : cs.globalIcon;
   return `<p class="status-where">${esc(cs.where)}</p><h2 class="status-heading">이 채팅의 현재 상태</h2>
-  <div class="status-persona"><span>${esc(how)}</span><strong>${esc(name)}</strong></div>
+  <div class="status-persona"><span class="ava" data-list-img="${esc(portrait || '')}" aria-hidden="true">${icon('user')}</span><div><strong>${esc(name)}</strong><small>${esc(how)}</small></div></div>
   <div class="status-grid"><section><h3>적용 방식</h3>
-  <dl class="status-facts"><dt>연결</dt><dd>${esc(cs.boundName || '없음')} ${ui.boundId ? '<button type="button" class="btn ghost" id="unbind">연결 해제</button>' : ''}</dd>
-  <dt>설명 주입</dt><dd>${esc(inj || '꺼짐')} ${cs.inject ? '<button type="button" class="btn ghost" id="unjectcur">해제</button>' : ''}</dd>
+  <dl class="status-facts"><dt>연결</dt><dd>${esc(cs.boundName || '없음')} ${ui.boundId ? '<button type="button" class="btn sm" id="unbind">연결 해제</button>' : ''}</dd>
+  <dt>설명 주입</dt><dd>${esc(inj || '꺼짐')} ${cs.inject ? '<button type="button" class="btn sm" id="unjectcur">해제</button>' : ''}</dd>
   <dt>봇 기본</dt><dd>${esc(defName || '미지정')}</dd><dt>전역</dt><dd>${esc(globalName)}</dd></dl></section>
   <section><h3>공방이 켠 모듈</h3><p>${esc(cs.ownedModules.join(' · ') || '없음')}</p>
   <small>일반 채팅에서는 입력할 때 현재 페르소나에 맞춰 전역 모듈을 바꿉니다.</small></section></div>
@@ -1939,12 +2002,12 @@ function applyTab() {
   const defs = Object.entries(settings.botDefaults || {});
   const defCard = defs.length ? `<div class="card"><h2 class="sec"><span>봇 기본 페르소나 <span class="hint">${defs.length}개</span></span></h2>
   <p class="hint" style="margin:0 0 8px">그 봇의 채팅 중 페르소나 연결·설명 주입이 없는 채팅에 이 판의 시트를 설명으로 넣습니다. 이름표와 이미지는 그대로입니다.</p>
-  <div class="list">${defs.map(([bid, v]) => { const p = ui.profiles.find((x) => x.id === v.pid); return `<div class="item"><div class="ava">🤖</div><div class="meta"><b>${esc(v.bot || '봇')}</b><small>${p ? esc(personaName(p) + (p.label ? ' · ' + p.label : '')) : '보관함에서 지워진 판'}</small></div><div class="acts"><button type="button" class="btn sm danger" data-undef="${esc(bid)}">해제</button></div></div>`; }).join('')}</div></div>` : '';
+  <div class="list">${defs.map(([bid, v]) => { const p = ui.profiles.find((x) => x.id === v.pid); return `<div class="item"><div class="ava">🤖</div><div class="meta"><b>${esc(v.bot || '봇')}</b><small>${p ? esc(personaName(p) + (p.label ? ' · ' + p.label : '')) : '보관함에서 지워진 판'}</small></div><div class="acts"><button type="button" class="btn sm" data-undef="${esc(bid)}">해제</button></div></div>`; }).join('')}</div></div>` : '';
   return `<div class="status-page"><div class="main">
  <div class="card" id="chatstate"><h2 class="sec">현재 채팅</h2><div class="hint">불러오는 중…</div></div>
  <div class="card"><h2 class="sec"><span>설명 주입 중인 채팅 <span class="hint">${rows.length}개</span></span></h2>
   <p class="hint" style="margin:0 0 8px">주입은 페르소나를 바꾸지 않고 그 채팅의 요청에 설명을 덧붙입니다. 모델에게 기존 페르소나 설명보다 우선하라고 알리지만, 이름표와 이미지는 그대로입니다.</p>
-  <div class="list">${rows.length ? rows.map(([k, v]) => `<div class="item"><div class="ava">💬</div><div class="meta"><b>${esc(v.name)}${v.label ? ' · ' + esc(v.label) : ''}</b><small>${esc(v.where || k)}</small></div><div class="acts"><button type="button" class="btn sm danger" data-unject="${esc(k)}">해제</button></div></div>`).join('') : '<div class="empty">주입 중인 채팅이 없습니다.</div>'}</div></div>
+  <div class="list">${rows.length ? rows.map(([k, v]) => `<div class="item"><div class="ava">💬</div><div class="meta"><b>${esc(v.name)}${v.label ? ' · ' + esc(v.label) : ''}</b><small>${esc(v.where || k)}</small></div><div class="acts"><button type="button" class="btn sm" data-unject="${esc(k)}">해제</button></div></div>`).join('') : '<div class="empty">주입 중인 채팅이 없습니다.</div>'}</div></div>
 ${defCard}
 </div></div>`;
 }
@@ -1960,15 +2023,20 @@ async function chatState() {
   const { bound, mods } = await effectiveModules(cur, db);
   const owned = new Set(settings.globalMods || []), enabled = new Set(db.enabledModules || []);
   return { key, where: [bot.name, cur.chat.name].filter(Boolean).join(' · ') || '현재 채팅',
-    boundName: bound?.name || '', globalName: db.personas[db.selectedPersona]?.name || '', inject: settings.inject[key] || null,
+    boundName: bound && (bound.name || '(이름 없음)'), boundIcon: bound?.icon,
+    globalName: db.personas[db.selectedPersona]?.name || '', globalIcon: db.personas[db.selectedPersona]?.icon, inject: settings.inject[key] || null,
     botId: bot.id, botName: bot.name, botDefault: (bot.id && (settings.botDefaults || {})[bot.id]?.pid) || '',
     ownedModules: mods.filter(m => owned.has(m.id) && enabled.has(m.id)).map(m => m.name) };
 }
 async function fillChatState() {
   const box = document.getElementById('chatstate'); if (!box) return;
   if (!ui.profiles.length) ui.profiles = await readProfiles();
-  ui.cs = await chatState();
-  box.innerHTML = chatStateHtml(ui.cs);
+  const cs = await chatState();
+  if (!box.isConnected) return;
+  ui.cs = cs;
+  box.innerHTML = chatStateHtml(cs);
+  const avatar = box.querySelector('[data-list-img]');
+  if (avatar?.dataset.listImg) loadAvatar(avatar);
   const $ = (id) => document.getElementById(id);
   if ($('unbind')) $('unbind').onclick = () => act(async () => { await bindChat(''); toast('이 채팅의 페르소나 연결을 해제했습니다. 전역 페르소나를 씁니다.'); await fillChatState(); });
   if ($('unjectcur')) $('unjectcur').onclick = () => act(async () => { await applyChatModules([], ui.cs.key, null); toast('이 채팅의 설명 주입을 해제했습니다.'); await render(); });
@@ -2004,7 +2072,7 @@ function showTheme() {
   document.body.dataset.palette = choice === 'auto' ? (systemTheme?.matches === false ? 'light' : 'dark') : choice;
   const button = document.getElementById('theme');
   if (button) {
-    button.textContent = themeLabels[choice];
+    button.innerHTML = icon(choice);
     button.title = '테마 · ' + themeLabels[choice] + ' (눌러서 변경)';
     button.setAttribute('aria-label', button.title);
   }
@@ -2012,18 +2080,22 @@ function showTheme() {
 systemTheme?.addEventListener('change', () => { if (document.body && settings?.theme === 'auto') showTheme(); });
 
 // Decode avatars as their rows approach the viewport. Release each temporary blob URL after decoding.
-function loadListAvatars(container) {
-  const load = async (el) => {
-    const url = await imageUrl(el.dataset.listImg);
-    if (!url) return;
-    if (!el.isConnected) { URL.revokeObjectURL(url); return; }
-    const img = new Image(); img.alt = '';
-    img.onload = img.onerror = () => URL.revokeObjectURL(url);
-    img.src = url;
+async function loadAvatar(el) {
+  const url = await imageUrl(el.dataset.listImg);
+  if (!url) return;
+  if (!el.isConnected) { URL.revokeObjectURL(url); return; }
+  const img = new Image();
+  img.alt = '';
+  img.onload = () => {
     el.replaceChildren(img);
+    URL.revokeObjectURL(url);
   };
+  img.onerror = () => URL.revokeObjectURL(url);
+  img.src = url;
+}
+function loadListAvatars(container) {
   const observer = new IntersectionObserver((entries) => {
-    for (const { target, isIntersecting } of entries) if (isIntersecting) { observer.unobserve(target); load(target); }
+    for (const { target, isIntersecting } of entries) if (isIntersecting) { observer.unobserve(target); loadAvatar(target); }
   }, { rootMargin: '150px' });
   container.avatarObserver = observer;
   container.querySelectorAll('[data-list-img]').forEach((el) => { if (el.dataset.listImg) observer.observe(el); });
@@ -2033,17 +2105,21 @@ async function render() {
   syncPortrait(ui.draft);
   const d = ui.draft;
   ui.wide = window.innerWidth >= 1024;
-  const body = ui.tab === 'edit' ? editTab(d) : ui.tab === 'vault' ? vaultTab() : ui.tab === 'persona' ? personaTab() : applyTab();
+  const tab = ui.tab;
+  const vaultChat = tab === 'vault' ? await chatState().catch(() => null) : null;
+  if (tab !== ui.tab) return;
+  const body = tab === 'edit' ? editTab(d) : tab === 'vault' ? vaultTab(vaultChat) : tab === 'persona' ? personaTab() : applyTab();
   const keepScroll = ui.lastTab === ui.tab ? document.querySelector('.scroll')?.scrollTop || 0 : 0;
   ui.lastTab = ui.tab;
   document.documentElement.dataset.win = settings.winSize === 'full' ? 'full' : 'window';
-  document.querySelector('.origin-list')?.avatarObserver?.disconnect();
+  document.querySelector('.origin-list, .vault-card')?.avatarObserver?.disconnect();
   document.body.innerHTML = `<style>${CSS}</style><div class="app">
-<header class="top"><div class="brand"><span class="brandmark">${icon('pen')}</span><div><h1>페르소나 공방 <span class="ver">v${RELEASE_VERSION}</span></h1></div></div>
+<header class="top"><div class="brand"><span class="brandmark">${icon('pen')}</span><div><h1><span class="optional-title">페르소나 </span>공방 <span class="ver">v${RELEASE_VERSION}</span></h1></div></div>
  <div class="header-actions"><button type="button" class="ibtn" id="new" title="새로 만들기">${icon('plus')}새로 만들기</button>
- <button type="button" class="ibtn" id="openquick" title="이 채팅에 연결할 페르소나 고르기">${icon('switch')}빠른 전환</button>
+ <button type="button" class="ibtn" id="openquick" aria-label="빠른 전환" title="이 채팅에 연결할 페르소나 고르기">${icon('switch')}<span><span class="quick-long">빠른 </span>전환</span></button>
  <button type="button" class="ibtn" id="loadpersona" title="기존 페르소나 불러오기"> ${icon('load')}불러오기</button></div>
- <button type="button" class="ibtn" id="theme"></button>
+ <div id="header-menu">${actionMenu('공방 더보기', `<button type="button" data-header-new>${icon('plus')}새로 만들기</button><button type="button" data-header-load>${icon('load')}불러오기</button>`)}</div>
+ <button type="button" class="ibtn icon-only" id="theme"></button>
  <button type="button" class="ibtn icon-only" id="opensettings" title="설정" aria-label="설정">${icon('settings')}</button>
  <button type="button" class="ibtn icon-only" id="winsize" title="${settings.winSize === 'full' ? '창으로 줄이기' : '전체 화면으로'}" aria-label="${settings.winSize === 'full' ? '창으로 줄이기' : '전체 화면으로'}">${icon(settings.winSize === 'full' ? 'shrink' : 'expand')}</button>
  <button type="button" class="ibtn icon-only" id="close" title="닫기" aria-label="닫기">${icon('close')}</button></header>
@@ -2052,8 +2128,8 @@ async function render() {
 ${ui.tab === 'edit' ? `<footer class="bar"><div class="in"><span class="busy" id="busy" role="status" style="margin-right:auto;align-self:center" hidden></span><span class="bar-note">${icon('check')}완성한 페르소나를 보관하고, 채팅에 연결하세요</span><button type="button" class="btn" id="tovault">${icon('save')}보관함 저장</button><button type="button" class="btn pri" id="toapply">이 채팅에 적용 ${icon('link')}</button><button type="button" class="btn" id="applymore" title="적용 방식 고르기" aria-label="적용 방식 고르기" style="padding:0 12px">⋯</button></div></footer>` : '<footer></footer>'}
 </div>`;
   showTheme();
-  const originList = document.querySelector('.origin-list');
-  if (originList) loadListAvatars(originList);
+  const avatarList = document.querySelector('.origin-list, .vault-card');
+  if (avatarList) loadListAvatars(avatarList);
   document.querySelector('.scroll').scrollTop = keepScroll;
   bind();
   syncControlA11y();
@@ -2077,7 +2153,7 @@ function setBusy(label) {
   ui.busy = label || '';
   const b = document.getElementById('busy');
   if (b) { b.hidden = !ui.busy; b.textContent = ui.busy; }
-  document.querySelectorAll('[data-gen],[data-revise],#wholegen,#wipeall,#splitextra,#tovault,#toapply,#applymore,#new,#loadpersona,#trfields,#trview,#srcsplit,#srcmemo,#langseg button').forEach((el) => (el.disabled = Boolean(ui.busy)));
+  document.querySelectorAll('[data-gen],[data-revise],#wholegen,#wipeall,#splitextra,#tovault,#toapply,#applymore,#new,#loadpersona,[data-header-new],[data-header-load],#trfields,#trview,#srcsplit,#srcmemo,#langseg button').forEach((el) => (el.disabled = Boolean(ui.busy)));
 }
 function twice(el, msg) {
   if (el.dataset.armed) return true;
@@ -2142,7 +2218,9 @@ function syncControlA11y() {
 // ---------- dialogs
 function openSheet(html, onBind) {
   closeSheet();
-  const returnTo = document.activeElement;
+  const triggerMenu = document.activeElement?.closest('.pf-menu[open]');
+  const returnTo = triggerMenu?.querySelector('summary') || document.activeElement;
+  if (triggerMenu) triggerMenu.open = false;
   const wrap = document.createElement('div');
   wrap.className = 'scrim'; wrap.id = 'scrim';
   wrap.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" tabindex="-1">${html}</div>`;
@@ -2153,7 +2231,7 @@ function openSheet(html, onBind) {
   wrap.onkeydown = (e) => {
     if (e.key === 'Escape') { e.preventDefault(); closeSheet(); return; }
     if (e.key !== 'Tab') return;
-    const controls = [...wrap.querySelectorAll('button,input,select,textarea,[tabindex="0"]')]
+    const controls = [...wrap.querySelectorAll('button,input,select,textarea,summary,[tabindex="0"]')]
       .filter((el) => !el.disabled && el.getClientRects().length)
       .filter((el, _, all) => el.type !== 'radio' || !el.name || el === (all.find((r) => r.type === 'radio' && r.name === el.name && r.checked) || all.find((r) => r.type === 'radio' && r.name === el.name)));
     const first = controls[0], last = controls[controls.length - 1];
@@ -2359,7 +2437,7 @@ async function openApplySheet() {
           if (!ui.draft.id) await saveProfile(ui.draft);
           setBusy(''); await applyBind(cs, mode === 'update' && canUpdate, drop);
         } else {
-          const injection = { text: composePersona(ui.draft), name, label: ui.draft.label || '', where: cs.where, pid: ui.draft.id || '' };
+          const injection = { text: composePersona(ui.draft), name, label: ui.draft.label || '', icon: ui.draft.icon || '', where: cs.where, pid: ui.draft.id || '' };
           await applyChatModules(ui.draft.modules, cs.key, injection); await render();
           toast(`${cs.where}에 「${name}」 설명 주입을 켰습니다. 「채팅 적용」 탭에서 해제할 수 있습니다.`);
         }
@@ -2480,8 +2558,8 @@ function bind() {
   }));
   on('#opensettings', () => openSettings());
   on('#openquick', () => act(() => openQuick()));
-  on('#new', (el) => act(async () => { if (ui.tab === 'edit') readForm(); if (!guardReplace(el, '새로 만들려면')) return; await loadDraft(BLANK); await render(); toast('새 초안을 시작했습니다.'); }));
-  on('#loadpersona', (el) => act(async () => {
+  on('#new,[data-header-new]', (el) => act(async () => { if (ui.tab === 'edit') readForm(); if (!guardReplace(el, '새로 만들려면')) return; await loadDraft(BLANK); await render(); toast('새 초안을 시작했습니다.'); }));
+  on('#loadpersona,[data-header-load]', (el) => act(async () => {
     if (ui.tab === 'edit') readForm();
     if (!guardReplace(el, '불러오려면')) return;
     await openPersonaPicker({ title: '기존 페르소나 불러오기', onPick: (i) => loadFromPersona(i) });
@@ -2664,6 +2742,19 @@ function bind() {
   on('#toapply', () => act(() => applyQuick()));
   on('#applymore', () => act(() => openApplySheet()));
   // vault
+  on('#pickimport', () => $('importfile').click());
+  on('[data-vbind]', (el) => act(async () => {
+    const card = el.closest('.vault-card');
+    if (card.dataset.binding) return;
+    card.dataset.binding = '1';
+    const p = ui.profiles.find((v) => v.id === el.dataset.vbind);
+    try {
+      await publishAndBind(p, el.dataset.chat);
+      ui.profiles = await readProfiles();
+      await render();
+      toast(`「${personaName(p)} · ${p.label || '기본판'}」을 이 채팅에 연결했습니다.`);
+    } finally { delete card.dataset.binding; }
+  }));
   on('#flushmod', (el) => act(async () => { el.disabled = true; mirror.dirty = true; setBusy('모듈로 내보내는 중…'); try { await flushMirror(); } finally { setBusy(''); el.disabled = false; } toast(`보관함을 「${STORE_NAME}」 모듈로 내보냈습니다.`); }));
   on('[data-load]', (el) => act(async () => { await loadDraft(ui.profiles.find((p) => p.id === el.dataset.load)); await render(); }));
   on('[data-export]', (el) => act(async () => {
@@ -2814,7 +2905,7 @@ function openTplEditor(groupKey) {
   const all = () => [...base, ...conf.add.map((a) => ({ ...a, custom: true }))];
   const draw = (w) => {
     w.querySelector('#tl').innerHTML = all().map((c) => `<div class="tplrow"><label class="chk"><input type="checkbox" data-show="${esc(c.id)}" ${conf.hide.includes(c.id) ? '' : 'checked'}> <b>${esc(c.ko)}</b> <span class="hint">${esc(c.en || '')}</span></label>
-     <input type="text" data-note="${esc(c.id)}" value="${esc(conf.notes[c.id] || '')}" placeholder="AI에게 줄 설명 (선택)">${c.custom ? `<button type="button" class="btn ghost tiny danger" data-rm="${esc(c.id)}">삭제</button>` : ''}</div>`).join('');
+     <input type="text" data-note="${esc(c.id)}" value="${esc(conf.notes[c.id] || '')}" placeholder="AI에게 줄 설명 (선택)">${c.custom ? actionMenu(`${c.ko} 더보기`, `<button type="button" class="danger" data-rm="${esc(c.id)}">삭제</button>`) : ''}</div>`).join('');
     w.querySelectorAll('[data-show]').forEach((x) => (x.onchange = () => { conf.hide = x.checked ? conf.hide.filter((h) => h !== x.dataset.show) : [...conf.hide, x.dataset.show]; }));
     w.querySelectorAll('[data-note]').forEach((x) => (x.oninput = () => { conf.notes[x.dataset.note] = x.value; }));
     w.querySelectorAll('[data-rm]').forEach((x) => (x.onclick = () => { conf.add = conf.add.filter((a) => a.id !== x.dataset.rm); draw(w); }));
@@ -2862,16 +2953,19 @@ async function importPersona(i) {
   }
 }
 // Saves a vault profile to its Risu persona (updates the linked one unless it is the global slot) and binds this chat.
-async function publishAndBind(prof) {
+async function publishAndBind(prof, chatId) {
   await readPersonas();
-  const target = prof.personaId && ui.personas.find((x) => x.id === prof.personaId);
+  let target = prof.personaId && ui.personas.find((x) => x.id === prof.personaId);
+  // Old vault copies can share one personaId. Keep a different published version intact.
+  const otherId = target && publishedProfileId(target.id);
+  if (otherId && otherId !== prof.id && isPublishedProfile(target, await moduleProfile(otherId))) target = null;
   // unchanged copy of its persona (e.g. the global slot): bind as is, never duplicate
-  if (target && target.personaPrompt === composePersona(prof) && target.name === personaName(prof) && (target.icon || '') === (prof.icon || target.icon || '')) { await bindChat(target.id, prof.modules, 'vault', prof.id); return target; }
+  if (target && target.personaPrompt === composePersona(prof) && target.name === personaName(prof) && (target.icon || '') === (prof.icon || target.icon || '')) { await bindChat(target.id, prof.modules, 'vault', prof.id, true, chatId); return target; }
   const update = Boolean(target) && ui.personas.indexOf(target) !== ui.selectedPersona;
   if (!update) prof.personaId = '';
   const entry = await savePersona(prof, { overwrite: update });
   await saveProfile(prof);
-  await bindChat(entry.id, prof.modules, 'vault', prof.id);
+  await bindChat(entry.id, prof.modules, 'vault', prof.id, true, chatId);
   return entry;
 }
 async function loadFromPersona(i) {
@@ -2892,6 +2986,24 @@ async function openForge(opts = {}) {
   });
   if (!openForge.esc) {
     openForge.esc = true;
+    document.addEventListener('click', (e) => {
+      const open = document.querySelector('.pf-menu[open]');
+      if (open && !open.contains(e.target)) open.open = false;
+    }, true);
+    document.addEventListener('toggle', (e) => {
+      const menu = e.target;
+      if (!menu.matches?.('.pf-menu[open]')) return;
+      const bounds = (menu.closest('.tpllist,.scroll,.sheet,.app') || document.documentElement).getBoundingClientRect();
+      const anchor = menu.getBoundingClientRect(), list = menu.querySelector('.pf-menu-list');
+      menu.classList.toggle('up', bounds.bottom - anchor.bottom < list.offsetHeight + 4 && anchor.top - bounds.top > bounds.bottom - anchor.bottom);
+      list.style.right = Math.min(0, anchor.right - bounds.left - list.offsetWidth - 4) + 'px';
+    }, true);
+    document.addEventListener('keydown', (e) => {
+      const menu = e.key === 'Escape' && document.querySelector('.pf-menu[open]');
+      if (!menu) return;
+      e.preventDefault(); e.stopPropagation();
+      menu.open = false; menu.querySelector('summary').focus();
+    }, true);
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || e.defaultPrevented || document.getElementById('scrim')) return;
       const menu = document.getElementById('avamenu'); if (menu && !menu.hidden) return;
@@ -2918,8 +3030,9 @@ async function openQuick() {
   const groups = new Map();
   for (const p of profiles) { const k = personaName(p); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); }
   const avatar = (p) => `<span class="ava" data-list-img="${esc(p.icon)}">${icon('user')}</span>`;
+  const boundVersion = boundVaultVersion(cs, profiles);
   const version = (p) => {
-    const bound = p.personaId && p.personaId === ui.boundId;
+    const bound = p.id === boundVersion && !cs.inject;
     return `<button type="button" class="quick-pick" data-qv="${esc(p.id)}" ${bound ? 'disabled' : ''}>${avatar(p)}<span class="quick-name"><b>${esc(p.label || '기본판')}</b><small>${esc([TPL.sets[p.tplSet]?.label, p.job, '모듈 ' + (p.modules || []).length + '개'].filter(Boolean).join(' · '))}</small></span><span class="pick-end">${bound ? '사용 중' : '적용 ›'}</span></button>`;
   };
   const original = (p, i) => {
@@ -2941,7 +3054,7 @@ async function openQuick() {
       w.dataset.selecting = '1';
       try { await operation(); done(); } finally { delete w.dataset.selecting; }
     };
-    w.querySelectorAll('[data-qv]').forEach((b) => (b.onclick = () => act(() => select(() => publishAndBind(profiles.find((x) => x.id === b.dataset.qv))))));
+    w.querySelectorAll('[data-qv]').forEach((b) => (b.onclick = () => act(() => select(() => publishAndBind(profiles.find((x) => x.id === b.dataset.qv), cs.key)))));
     w.querySelectorAll('[data-qp]').forEach((b) => (b.onclick = () => act(() => select(async () => {
       const i = +b.dataset.index;
       await bindOriginal(b.dataset.qp || await ensureOriginalId(i, personas[i]));

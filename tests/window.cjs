@@ -30,6 +30,18 @@ const BADGE = { w: 64, h: 64 }; // corner area a badge (top:8px;right:8px;56px) 
         ok(b.y >= 0 && b.x + b.width <= w, `${w}: ${id} on screen`);
       }
       ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${w}: no horizontal overflow`);
+      const theme = page.locator('#theme');
+      ok(await theme.locator('svg').count() === 1 && (await theme.getAttribute('aria-label')).includes('자동'), `${w}: initial theme has an icon and spoken label`);
+      if (w < 768) {
+        const quick = await page.locator('#openquick').boundingBox();
+        const close = await page.locator('#close').boundingBox();
+        ok(Math.abs(quick.y - close.y) < 2, `${w}: quick switch and close share one row`);
+        const menu = page.locator('#header-menu summary');
+        await menu.click();
+        ok(await page.locator('[data-header-new]').isVisible() && await page.locator('[data-header-load]').isVisible(), `${w}: header overflow exposes new and load`);
+        await page.keyboard.press('Escape');
+        ok(await menu.evaluate(el => document.activeElement === el && !el.parentElement.open), `${w}: Escape returns to header menu`);
+      }
       const bar = await page.locator('.bar').boundingBox();
       ok(bar && bar.y + bar.height <= h, `${w}: bottom bar visible inside the window`);
       if (shots) await page.screenshot({ path: `${shots}/pf-window-${w}.png` });
