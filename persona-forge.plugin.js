@@ -1,8 +1,8 @@
 //@name persona_forge
 //@api 3.0
-//@version 1.0.1
+//@version 1.0.2
 //@update-url https://raw.githubusercontent.com/canister2668/Risu-persona-forge/main/persona-forge.plugin.js
-//@display-name 페르소나 공방 v1.0.1
+//@display-name 페르소나 공방 v1.0.2
 //@description 성별·시대·나이·종족 같은 토글과 보조 모델로 페르소나를 즉석에서 짜고, 보관함·파일 백업·페르소나 목록·채팅 연결·봇 기본 페르소나·이미지를 한곳에서 관리합니다.
 
 /*
@@ -24,7 +24,7 @@
  *  - API only, no core patches.
  */
 
-const RELEASE_VERSION = '1.0.1';
+const RELEASE_VERSION = '1.0.2';
 const UPDATE_BASE = 'https://raw.githubusercontent.com/canister2668/Risu-persona-forge/';
 const UPDATE_MANIFEST = UPDATE_BASE + 'main/update/latest.json';
 const newerVersion = (a, b) => { const aa = a.split('.').map(Number), bb = b.split('.').map(Number); for (let i=0;i<3;i++) { if (aa[i] !== bb[i]) return aa[i] > bb[i]; } return false; };
@@ -179,6 +179,7 @@ const BLANK = {
   gender: 'none', ageMode: 'input', age: '', era: 'world', origin: 'native', race: 'human', raceText: '', job: '', build: 'omit',
   naiTags: '', relation: '', basic: '', look: '', personality: '', past: '', skills: '', extra: '', lang: '',
   tplSet: '', picks: {}, modes: {}, noAbility: false, slots: [],
+  modules: [], nameOnly: false, // linked modules [{id,name}] switched on per chat while this version is applied; nameOnly = the sheet is just the name (a linked module holds the profile)
 };
 
 let settings = null; // { inject: { [chatKey]: { text, name, label } }, links: { [personaId]: profileId }, useWorld: true, quickMenu: true }
@@ -354,6 +355,7 @@ function canonLine(p, lang) {
 }
 function composePersona(p, langArg) {
   const lang = langArg || langOf(p), T = LABELS[lang], ko = lang === 'ko';
+  if (p.nameOnly) return `## ${T.sheet}: ${personaName(p)}`; // the linked module carries the profile
   const B = [`- ${T.name}: ${personaName(p)}`];
   const cl = canonLine(p, lang); if (cl) B.push(`- ${T.canon}: ${cl}`);
   if (p.ageMode === 'input' && clean(p.age)) B.push(`- ${T.age}: ${clean(p.age)}`);
@@ -580,11 +582,47 @@ async function savePersona(p, { overwrite }) {
   if (p.id) { settings.links[entry.id] = p.id; await saveSettings(); }
   return entry;
 }
-async function bindChat(personaId) {
+// Linked modules: Risu reads chat.modules as modules switched on for that chat only (stock + forks).
+// settings.chatMods[chatKey] remembers which ids the forge itself added, so switching or unbinding removes only those
+// and never a module the user switched on by hand.
+function setChatModules(cur, mods) {
+  const key = cur.chat.id || `${cur.ci}:${cur.chi}:${cur.chat.name || ''}`;
+  settings.chatMods = settings.chatMods || {};
+  const prev = settings.chatMods[key] || [];
+  const ids = [...new Set((mods || []).map((m) => m && m.id).filter(Boolean))];
+  const before = cur.chat.modules || [];
+  const list = before.filter((id) => !prev.includes(id) || ids.includes(id));
+  const ours = [];
+  for (const id of ids) {
+    if (!list.includes(id)) { list.push(id); ours.push(id); }
+    else if (prev.includes(id)) ours.push(id); // still ours from an earlier apply
+  }
+  cur.chat.modules = list;
+  if (ours.length) settings.chatMods[key] = ours; else delete settings.chatMods[key];
+  return list.length !== before.length || list.some((id, i) => id !== before[i]);
+}
+async function bindChat(personaId, mods = []) {
   const cur = await currentChat();
   if (!cur) throw new Error('열린 채팅이 없습니다.');
   cur.chat.bindedPersona = personaId || '';
+  setChatModules(cur, mods);
   await dbWrite(() => Risuai.setChatToIndex(cur.ci, cur.chi, cur.chat));
+  await saveSettings();
+}
+async function applyChatModules(mods) {
+  const cur = await currentChat();
+  if (!cur) return;
+  if (setChatModules(cur, mods)) await dbWrite(() => Risuai.setChatToIndex(cur.ci, cur.chi, cur.chat));
+  await saveSettings();
+}
+// Module list for the picker: names and ids only. getDatabase(['modules']) copies every module whole, so it is read
+// once per picker opening (and cached for the session), never on save or apply.
+async function moduleList(force) {
+  if (ui.modList && !force) return ui.modList;
+  const db = await getDb(['modules']);
+  ui.modList = (db.modules || []).filter((m) => m && m.id && m.namespace !== STORE_NS)
+    .map((m) => ({ id: m.id, name: clean(m.name) || '(이름 없음)' })).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+  return ui.modList;
 }
 
 // ---------------------------------------------------------------- images
@@ -1343,7 +1381,7 @@ function canonCard(d) {
 </div></details>`;
 }
 function stepBasic(d) {
-  return `${briefCard()}${canonCard(d)}<div class="card"><h2 class="sec">기본 정보</h2>
+  return `${briefCard()}${canonCard(d)}${moduleCard(d)}<div class="card"><h2 class="sec">기본 정보</h2>
  <div class="grid2">
   <div class="field"><div class="lab">성별</div>${segc('gender', d.gender)}</div>
   <div class="field"><div class="lab">나이</div>${segc('ageMode', d.ageMode)}
@@ -1358,6 +1396,36 @@ function stepBasic(d) {
  <div class="field"><div class="lab"><span>기본 정보 추가 항목</span><span class="hint">한 줄에 하나 · 예: Height: 178cm</span></div><textarea data-f="basic" placeholder="Height: 178cm&#10;Rank: S-Rank">${esc(d.basic)}</textarea></div>
  <div class="field"><div class="lab"><span>메모 <span class="hint">시트 끝 Notes에 그대로</span></span><span class="row">${ui.splitUndo ? '<button type="button" class="btn ghost" data-undo>되돌리기</button>' : ''}<button type="button" class="btn ghost" id="splitextra" ${clean(d.extra) ? '' : 'hidden'}>메모에서 항목 추출</button></span></div><textarea data-f="extra">${esc(d.extra)}</textarea></div>
 </div>${naiCard(d)}`;
+}
+function moduleCard(d) {
+  const mods = d.modules || [];
+  const known = ui.modList ? new Set(ui.modList.map((m) => m.id)) : null;
+  return `<div class="card"><h2 class="sec"><span>🧩 연결 모듈 <span class="hint">이 판을 채팅에 적용하면 그 채팅에서만 켜짐</span></span><button type="button" class="btn sm" id="modpick">모듈 고르기</button></h2>
+ ${mods.length ? `<div class="chips">${mods.map((m) => `<button type="button" class="chip on" data-moddel="${esc(m.id)}" title="빼기">${esc(m.name)}${known && !known.has(m.id) ? ' (없는 모듈)' : ''} ✕</button>`).join('')}</div>` : '<p class="hint" style="margin:0">없음 · 예: 린 슈바르처처럼 캐릭터 로어·그림을 가진 페르소나 모듈</p>'}
+ <label class="chk" style="margin-top:8px"><input type="checkbox" id="nameonly" ${d.nameOnly ? 'checked' : ''}> 시트는 이름만 (프로필은 연결 모듈이 맡음)</label>
+ <p class="hint" style="margin:4px 0 0">다른 판으로 바꾸거나 연결을 해제하면 공방이 켠 모듈만 꺼집니다. 직접 켠 모듈은 그대로 둡니다.</p>
+</div>`;
+}
+async function openModulePicker() {
+  setBusy('모듈 목록 읽는 중…');
+  let list;
+  try { list = await moduleList(); } finally { setBusy(''); }
+  const sel = new Set((ui.draft.modules || []).map((m) => m.id));
+  openSheet(`<h3>연결 모듈</h3><div class="hint">이 판을 채팅에 적용할 때 그 채팅에서 켤 모듈</div>
+  <input type="search" id="mq" placeholder="검색" style="margin:12px 0 4px">
+  <div id="ml" class="list" style="max-height:50vh;overflow:auto">${list.length ? list.map((m) => `<label class="chk" data-name="${esc(m.name.toLowerCase())}"><input type="checkbox" value="${esc(m.id)}" ${sel.has(m.id) ? 'checked' : ''}> ${esc(m.name)}</label>`).join('') : '<p class="hint">설치된 모듈이 없습니다.</p>'}</div>
+  <div class="foot"><button type="button" class="btn" id="mreload">새로 읽기</button><button type="button" class="btn" id="mx">취소</button><button type="button" class="btn pri" id="mok">확인</button></div>`, (w) => {
+    w.querySelector('#mq').oninput = (e) => { const q = e.target.value.trim().toLowerCase(); w.querySelectorAll('#ml [data-name]').forEach((r) => (r.hidden = q && !r.dataset.name.includes(q))); };
+    w.querySelector('#mx').onclick = closeSheet;
+    w.querySelector('#mreload').onclick = () => act(async () => { closeSheet(); ui.modList = null; await openModulePicker(); });
+    w.querySelector('#mok').onclick = () => act(async () => {
+      const ids = [...w.querySelectorAll('#ml input:checked')].map((x) => x.value);
+      const byId = new Map(list.map((m) => [m.id, m]));
+      const keep = (ui.draft.modules || []).filter((m) => ids.includes(m.id) && !byId.has(m.id)); // unknown ids stay until removed by hand
+      ui.draft.modules = [...keep, ...ids.filter((id) => byId.has(id)).map((id) => ({ id, name: byId.get(id).name }))];
+      closeSheet(); await render();
+    });
+  });
 }
 function stepSection(d, k) {
   const write = modeOf(d, k) === 'write';
@@ -1558,7 +1626,7 @@ async function fillChatState() {
   box.innerHTML = chatStateHtml(ui.cs);
   const $ = (id) => document.getElementById(id);
   if ($('unbind')) $('unbind').onclick = () => act(async () => { await bindChat(''); toast('이 채팅의 페르소나 연결을 해제했습니다. 전역 페르소나를 씁니다.'); await fillChatState(); });
-  if ($('unjectcur')) $('unjectcur').onclick = () => act(async () => { delete settings.inject[ui.cs.key]; await saveSettings(); toast('이 채팅의 설명 주입을 해제했습니다.'); await render(); });
+  if ($('unjectcur')) $('unjectcur').onclick = () => act(async () => { delete settings.inject[ui.cs.key]; await applyChatModules([]); toast('이 채팅의 설명 주입을 해제했습니다.'); await render(); });
   if ($('botdef')) $('botdef').onchange = (e) => act(async () => {
     const cs = ui.cs, pid = e.target.value; settings.botDefaults = settings.botDefaults || {};
     if (pid) settings.botDefaults[cs.botId] = { pid, bot: cs.botName }; else delete settings.botDefaults[cs.botId];
@@ -1846,7 +1914,7 @@ async function applyBind(cs, update, dropInject) {
     if (!update) ui.draft.personaId = '';
     const entry = await savePersona(ui.draft, { overwrite: update });
     await saveProfile(ui.draft);
-    await bindChat(entry.id);
+    await bindChat(entry.id, ui.draft.modules);
     if (dropInject && cs.inject) { delete settings.inject[cs.key]; await saveSettings(); }
     markSaved(); await readPersonas(); await render();
     toast(`「${entry.name}」을(를) ${cs.where}에 적용했습니다.`);
@@ -1895,7 +1963,7 @@ async function openApplySheet() {
           setBusy(''); await applyBind(cs, mode === 'update' && canUpdate, drop);
         } else {
           settings.inject[cs.key] = { text: composePersona(ui.draft), name, label: ui.draft.label || '', where: cs.where, pid: ui.draft.id || '' };
-          await saveSettings(); await render();
+          await applyChatModules(ui.draft.modules); await render();
           toast(`${cs.where}에 「${name}」 설명 주입을 켰습니다. 「채팅 적용」 탭에서 해제할 수 있습니다.`);
         }
       } finally { setBusy(''); }
@@ -2062,6 +2130,9 @@ function bind() {
     document.querySelector('[data-f="label"]')?.select();
   }));
   bindEditor($, on);
+  on('#modpick', () => act(async () => { readForm(); await openModulePicker(); }));
+  on('[data-moddel]', (el) => act(async () => { readForm(); ui.draft.modules = (ui.draft.modules || []).filter((m) => m.id !== el.dataset.moddel); await render(); }));
+  { const no = document.getElementById('nameonly'); if (no) no.onchange = () => { ui.draft.nameOnly = no.checked; refreshLive(); }; }
   on('#splitextra', () => act(async () => {
     readForm();
     setBusy('메모에서 항목 추출 중…');
@@ -2337,12 +2408,12 @@ async function publishAndBind(prof) {
   await readPersonas();
   const target = prof.personaId && ui.personas.find((x) => x.id === prof.personaId);
   // unchanged copy of its persona (e.g. the global slot): bind as is, never duplicate
-  if (target && target.personaPrompt === composePersona(prof) && target.name === personaName(prof) && (target.icon || '') === (prof.icon || target.icon || '')) { await bindChat(target.id); return target; }
+  if (target && target.personaPrompt === composePersona(prof) && target.name === personaName(prof) && (target.icon || '') === (prof.icon || target.icon || '')) { await bindChat(target.id, prof.modules); return target; }
   const update = Boolean(target) && ui.personas.indexOf(target) !== ui.selectedPersona;
   if (!update) prof.personaId = '';
   const entry = await savePersona(prof, { overwrite: update });
   await saveProfile(prof);
-  await bindChat(entry.id);
+  await bindChat(entry.id, prof.modules);
   return entry;
 }
 async function loadFromPersona(i) {
@@ -2412,4 +2483,4 @@ if (typeof Risuai !== 'undefined') (async () => {
 
 // handle for headless checks (own iframe only)
 globalThis.__personaForge = { openForge, beforeRequest, qm, loadThumbs, parseJsonLoose, auxJson, composePersona, parsePersona, estTokens, importProfiles, saveProfile, deleteProfile, readProfiles, saveSettings, pruneLinks, get dbQueue() { return dbQueue; } };
-if (typeof module !== 'undefined') module.exports = { composePersona, parsePersona, LABELS, TPL, beforeRequest, currentChatKey, BLANK, OPT, _set: (s) => (settings = s) };
+if (typeof module !== 'undefined') module.exports = { composePersona, parsePersona, LABELS, TPL, beforeRequest, currentChatKey, BLANK, OPT, setChatModules, _set: (s) => (settings = s) };
